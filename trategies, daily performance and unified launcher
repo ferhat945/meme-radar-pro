@@ -1,0 +1,17 @@
+ app/api/strategy-comparison/route.ts     |   54 [32m+[m
+ app/components/OpportunityDashboard.tsx  |  217 [32m+++[m[31m-[m
+ app/components/StrategyDashboard.tsx     |  266 [32m++++[m[31m-[m
+ scripts/opportunity-monitor.mjs          |  117 [32m++[m[31m-[m
+ scripts/start-all.mjs                    |   25 [32m+[m[31m-[m
+ scripts/strategy-comparison.mjs          |   43 [32m+[m
+ scripts/strategy-opportunity-monitor.mjs | 1649 [32m+++++++++++++++++++++++++++++[m
+ scripts/strategy-signal-monitor.mjs      | 1671 [32m++++++++++++++++++++++++++++++[m
+ scripts/upgrade-launcher-v187.mjs        |  179 [32m++++[m
+ scripts/upgrade-live-price.mjs           |  138 [32m+++[m
+ scripts/upgrade-v183.mjs                 |  214 [32m++++[m
+ scripts/upgrade-v184.mjs                 |  122 [32m+++[m
+ scripts/upgrade-v185.mjs                 |  445 [32m++++++++[m
+ scripts/upgrade-v186.mjs                 |  543 [32m++++++++++[m
+ scripts/upgrade-v187.mjs                 |  778 [32m++++++++++++++[m
+ scripts/wallet-monitor.mjs               |  269 [32m++++[m[31m-[m
+ 16 files changed, 6692 insertions(+), 38 deletions(-)

@@ -6,7 +6,7 @@ import path from "node:path";
 // EARLY OPPORTUNITY ENGINE V1.0.1
 // ==================================================
 
-const VERSION = "1.8.0";
+const VERSION = "1.8.6";
 
 const DATA_DIR = path.join(process.cwd(), "data");
 
@@ -24,13 +24,14 @@ const HISTORY_FILE = path.join(
 // SETTINGS
 // ==================================================
 
-const REFRESH_INTERVAL = 5000;
+const REFRESH_INTERVAL = 1000;
+const LIVE_PRICE_MAX_AGE_MS = 5000;
 
 const HISTORY_RETENTION_MS = 30 * 60 * 1000;
 
 const MAX_HISTORY_POINTS = 400;
 
-const WALLET_STALE_MS = 15000;
+const WALLET_STALE_MS = 5000;
 
 const CURVE_STALE_MS = 120000;
 
@@ -1331,6 +1332,49 @@ function analyzeToken({
       now
     );
 
+  const rawLivePrice = wallet.livePrice;
+
+  const liveSnapshotAgeMs =
+    isNumber(walletEngine.updatedAt)
+      ? Math.max(0, now - walletEngine.updatedAt)
+      : Infinity;
+
+  const livePriceAgeMs =
+    isNumber(rawLivePrice?.ageMs) &&
+    rawLivePrice.ageMs >= 0
+      ? rawLivePrice.ageMs + liveSnapshotAgeMs
+      : Infinity;
+
+  const livePriceCoverageGap =
+    wallet.walletStats5m?.coverage
+      ?.connectionGapDetected === true ||
+    walletEngine.coverage
+      ?.connectionGapDetected === true;
+
+  const livePriceFresh =
+    walletFresh &&
+    walletEngine.confirmedConnected === true &&
+    rawLivePrice?.commitment === "confirmed" &&
+    isNumber(rawLivePrice?.priceSol) &&
+    rawLivePrice.priceSol > 0 &&
+    isNumber(rawLivePrice?.eventTimestamp) &&
+    now >= rawLivePrice.eventTimestamp &&
+    now - rawLivePrice.eventTimestamp <= LIVE_PRICE_MAX_AGE_MS &&
+    livePriceAgeMs <= LIVE_PRICE_MAX_AGE_MS;
+
+  const livePrice = livePriceFresh
+    ? {
+        ...rawLivePrice,
+        priceSol: rawLivePrice.priceSol,
+        ageMs: livePriceAgeMs,
+        fresh: true,
+        source: "wallet_reserve",
+        coverageGapDetected: livePriceCoverageGap,
+        independentlyVerified: false,
+        executablePriceVerified: false
+      }
+    : null;
+
   const curveFresh =
     (
       curve.curveStatus === "active" ||
@@ -1628,11 +1672,20 @@ function analyzeToken({
     pressure.buyRatio5m >=
       EARLY_MIN_BUY_RATIO;
 
+  const earlyCurveEvidence =
+    activeSolCurve ||
+    (
+      livePriceFresh &&
+      !livePriceCoverageGap &&
+      curve.curveStatus === "active" &&
+      curve.curveIsSolPair === true
+    );
+
   const earlyEligible =
     !eligible &&
     !securityAnalysis.blocked &&
     walletFresh &&
-    activeSolCurve &&
+    earlyCurveEvidence &&
     earlyEnoughTrades &&
     earlyEnoughBuyers &&
     earlyEnoughNetSol &&
@@ -1869,6 +1922,12 @@ function analyzeToken({
     );
   }
 
+  if (earlyEligible && !activeSolCurve) {
+    warnings.push(
+      "Canli rezerv fiyati var; curve durumu yeniden dogrulanmali."
+    );
+  }
+
   if (requiresSecurityReview) {
     warnings.push(
       "Oncelikli guvenlik incelemesi gerekiyor."
@@ -1926,6 +1985,19 @@ function analyzeToken({
     ),
 
     opportunityVersion: VERSION,
+
+    livePrice,
+    livePriceFresh,
+    livePriceCoverageGap,
+
+    livePriceSol:
+      livePrice?.priceSol ?? null,
+
+    livePriceAgeMs:
+      livePrice?.ageMs ?? null,
+
+    livePriceSource:
+      livePrice?.source ?? null,
 
     opportunityCategory,
 
@@ -2505,7 +2577,7 @@ async function updateSignals(results, market, now) {
   }
 
   signalHistory = {
-    version: "1.8.0",
+    version: VERSION,
     updatedAt: now,
     provisional: true,
     settings: SIGNAL_SETTINGS,
@@ -2937,7 +3009,7 @@ async function runRound() {
 
     readJson("security.json", null),
 
-    readJson("wallets.json", null),
+    readJson("wallets-live.json", null),
   ]);
 
   if (!Array.isArray(rawTokens)) {
@@ -2953,7 +3025,10 @@ async function runRound() {
   const security = safeObject(rawSecurity);
 
   const walletEngine = safeObject(
-    rawWallets
+    rawWallets?.snapshotType === "compact_live" &&
+    rawWallets?.version === "1.8.6"
+      ? rawWallets
+      : null
   );
 
   const walletTokens = safeObject(
@@ -3091,7 +3166,15 @@ async function runRound() {
   );
 
   const topEarlyCandidates =
-    earlyCandidates.slice(
+    earlyCandidates
+      .sort(
+        (a, b) =>
+          Number(b.livePriceFresh && !b.livePriceCoverageGap) -
+          Number(a.livePriceFresh && !a.livePriceCoverageGap) ||
+          b.momentumScore - a.momentumScore ||
+          b.dataQualityScore - a.dataQualityScore
+      )
+      .slice(
       0,
       MAX_TOP_CANDIDATES
     );
@@ -3289,7 +3372,19 @@ async function runRound() {
         walletEngine.updatedAt ?? null,
     },
 
-    diagnostics,
+    diagnostics: {
+      ...diagnostics,
+
+      livePriceFreshCount: results.filter(
+        (item) => item.livePriceFresh
+      ).length,
+
+      livePriceEarlyCount: earlyCandidates.filter(
+        (item) => item.livePriceFresh
+      ).length,
+
+      livePriceMaxAgeMs: LIVE_PRICE_MAX_AGE_MS
+    },
 
     topCandidates,
 
@@ -3400,6 +3495,10 @@ async function main() {
 
   console.log(
     "RPC Requests: 0"
+  );
+
+  console.log(
+    "Live Reserve Price Integration: ACTIVE"
   );
 
   console.log(

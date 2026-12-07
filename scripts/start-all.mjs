@@ -7,10 +7,10 @@ import readline from "node:readline";
 
 // ==========================================
 // MEME RADAR PRO
-// SYSTEM LAUNCHER V1.6.0
+// SYSTEM LAUNCHER V1.8.7
 // ==========================================
 
-const VERSION = "1.7.9";
+const VERSION = "1.8.7";
 
 const ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -89,11 +89,20 @@ const SERVICES = [
     requiresRpc: false,
   },
   {
-    name: "STRATEGY",
-    file: "scripts/strategy-monitor.mjs",
+    name: "STRATEGY-OPPORTUNITY",
+    file: "scripts/strategy-opportunity-monitor.mjs",
     args: [],
     color: COLORS.green,
     requiresRpc: false,
+    requiresLiveData: true,
+  },
+  {
+    name: "STRATEGY-SIGNAL",
+    file: "scripts/strategy-signal-monitor.mjs",
+    args: [],
+    color: COLORS.magenta,
+    requiresRpc: false,
+    requiresLiveData: true,
   },
 ];
 
@@ -281,7 +290,7 @@ function checkExistingProcesses() {
     : [parsed];
 
   const pattern =
-    /(?:start-all|pump-monitor|wallet-monitor|curve-monitor|security-monitor|market-monitor|opportunity-monitor|strategy-monitor|metadata-monitor)\.mjs/i;
+    /(?:start-all|pump-monitor|wallet-monitor|curve-monitor|security-monitor|market-monitor|opportunity-monitor|strategy-monitor|strategy-opportunity-monitor|strategy-signal-monitor|strategy-comparison|metadata-monitor)\.mjs/i;
 
   const existing = processes.filter((item) => {
     if (Number(item.ProcessId) === process.pid) {
@@ -580,6 +589,10 @@ async function main() {
   );
 
   console.log("Trading: SIMULATION ONLY");
+  console.log("Opportunity strategy: ENABLED IN FULL MODE");
+  console.log("Signal strategy: ENABLED IN FULL MODE");
+  console.log("Legacy strategy: ARCHIVED");
+  console.log("Additional strategy RPC: ZERO");
   console.log("Independent Pump engine: DISABLED");
   console.log("Metadata engine: DISABLED");
   console.log("Central stream: ENABLED IN FULL MODE");
@@ -592,7 +605,7 @@ async function main() {
 
   const selected = SERVICES.filter(
     (service) =>
-      !OFFLINE || !service.requiresRpc
+      !OFFLINE || (!service.requiresRpc && !service.requiresLiveData)
   );
 
   validateFiles(selected);

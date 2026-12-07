@@ -21,7 +21,7 @@ dotenv.config({
 // WALLET INTELLIGENCE ENGINE V0.9.1
 // ==========================================
 
-const VERSION = "1.7.6";
+const VERSION = "1.8.6";
 
 const RPC_URL =
   process.env.HELIUS_RPC_URL ||
@@ -50,6 +50,20 @@ const CURVES_FILE = path.join(DATA_DIR, "curves.json");
 const SECURITY_FILE = path.join(DATA_DIR, "security.json");
 const WALLETS_FILE = path.join(DATA_DIR, "wallets.json");
 
+const WALLETS_LIVE_FILE = path.join(
+  DATA_DIR,
+  "wallets-live.json"
+);
+
+const ARCHIVE_SAVE_INTERVAL = 15000;
+
+let lastArchiveSavedAt = 0;
+let liveSaveErrors = 0;
+let archiveSaveErrors = 0;
+let liveSaveCount = 0;
+let archiveSaveCount = 0;
+let lastLiveSaveDurationMs = null;
+
 const WHALE_THRESHOLD_SOL = 5;
 
 const MAX_EVENTS = 30000;
@@ -60,7 +74,7 @@ const RETENTION_MS = 3600000;
 const PENDING_TTL = 120000;
 const CANDIDATE_TTL = 120000;
 
-const SAVE_INTERVAL = 2000;
+const SAVE_INTERVAL = 1000;
 const RELOAD_INTERVAL = 2000;
 const SUMMARY_INTERVAL = 30000;
 
@@ -1549,6 +1563,64 @@ function sortEvents(a, b) {
 // TOKEN STATISTICS
 // ==========================================
 
+function buildLivePrice(tokenEvents, now) {
+  const event = tokenEvents[0];
+
+  if (!event) return null;
+
+  if (
+    event.commitment !== "confirmed" ||
+    event.importedFromPreviousSession === true ||
+    event.eventLayout !== "extended_quote" ||
+    event.eventQuoteStatus !== "sol" ||
+    !Number.isInteger(event.tokenDecimals) ||
+    event.tokenDecimals < 0 ||
+    event.tokenDecimals > 18
+  ) {
+    return null;
+  }
+
+  const ageMs = now - event.timestamp;
+
+  if (ageMs < 0 || ageMs > 5000) {
+    return null;
+  }
+
+  const quote = Number(event.virtualQuoteReservesRaw);
+  const tokens = Number(event.virtualTokenReservesRaw);
+
+  if (
+    !Number.isFinite(quote) ||
+    !Number.isFinite(tokens) ||
+    quote <= 0 ||
+    tokens <= 0
+  ) {
+    return null;
+  }
+
+  const priceSol =
+    (quote / 1e9) /
+    (tokens / Math.pow(10, event.tokenDecimals));
+
+  if (!Number.isFinite(priceSol) || priceSol <= 0) {
+    return null;
+  }
+
+  return {
+    priceSol,
+    source: "pump_trade_event_reserves",
+    commitment: "confirmed",
+    eventTimestamp: event.timestamp,
+    observedAt: event.confirmedAt,
+    calculatedAt: now,
+    ageMs,
+    slot: event.slot,
+    signature: event.signature,
+    executableQuote: false,
+    independentlyVerified: false
+  };
+}
+
 function buildTokenStats(sorted, now) {
   const grouped = new Map();
 
@@ -1571,6 +1643,10 @@ function buildTokenStats(sorted, now) {
       mint,
 
       walletStatus: "observed",
+
+      livePrice: channels.confirmed.connected
+        ? buildLivePrice(tokenEvents, now)
+        : null,
       walletUpdatedAt: now,
 
       walletLastTradeAt:
@@ -1696,6 +1772,70 @@ function buildWalletStats(sorted, now) {
 // ASYNC JSON SAVE
 // ==========================================
 
+async function writeWalletJson(file, value) {
+  const tempFile = file + "." + process.pid + ".tmp";
+
+  try {
+    const serialized = JSON.stringify(value);
+
+    await fsp.writeFile(
+      tempFile,
+      serialized,
+      "utf8"
+    );
+
+    const retryable = new Set([
+      "EPERM",
+      "EBUSY",
+      "EACCES"
+    ]);
+
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        await fsp.rename(tempFile, file);
+        return;
+      } catch (error) {
+        if (
+          !retryable.has(error.code) ||
+          attempt === 3
+        ) {
+          throw error;
+        }
+
+        await new Promise((resolve) =>
+          setTimeout(resolve, 50 * (attempt + 1))
+        );
+      }
+    }
+  } finally {
+    await fsp.unlink(tempFile).catch(() => {});
+  }
+}
+
+function buildCompactTokenStats(tokenStats) {
+  const compact = {};
+
+  for (const [mint, token] of Object.entries(tokenStats)) {
+    compact[mint] = {
+      mint: token.mint,
+
+      walletStatus: token.walletStatus,
+      walletUpdatedAt: token.walletUpdatedAt,
+      walletLastTradeAt: token.walletLastTradeAt,
+      walletCreator: token.walletCreator,
+      walletQuoteStatus: token.walletQuoteStatus,
+
+      livePrice: token.livePrice,
+
+      walletStats1m: token.walletStats1m,
+      walletStats5m: token.walletStats5m,
+      walletStats15m: token.walletStats15m
+    };
+  }
+
+  return compact;
+}
+
 async function saveData() {
   if (saving) return savePromise;
 
@@ -1706,6 +1846,11 @@ async function saveData() {
       cleanup();
 
       const now = Date.now();
+
+      const archiveDue =
+        shuttingDown ||
+        lastArchiveSavedAt === 0 ||
+        now - lastArchiveSavedAt >= ARCHIVE_SAVE_INTERVAL;
 
       const sorted = [...events.values()]
         .sort(sortEvents);
@@ -1797,7 +1942,9 @@ async function saveData() {
           buildTokenStats(sorted, now),
 
         whaleWallets:
-          buildWalletStats(sorted, now),
+          archiveDue
+            ? buildWalletStats(sorted, now)
+            : [],
 
         recentTrades:
           sorted.slice(0, 200),
@@ -1819,21 +1966,90 @@ async function saveData() {
             )
             .slice(0, 100),
 
-        events: [...events.values()],
+        events: archiveDue
+          ? [...events.values()]
+          : [],
       };
 
-      const tempFile = WALLETS_FILE + ".tmp";
+      const liveOutput = {
+        version: VERSION,
+        snapshotType: "compact_live",
 
-      await fsp.writeFile(
-        tempFile,
-        JSON.stringify(output),
-        "utf8"
-      );
+        subscriptionMode: output.subscriptionMode,
 
-      await fsp.rename(
-        tempFile,
-        WALLETS_FILE
-      );
+        connected: output.connected,
+        connectedAt: output.connectedAt,
+        confirmedConnected: output.confirmedConnected,
+        processedConnected: output.processedConnected,
+
+        updatedAt: output.updatedAt,
+        lastMessageAt: output.lastMessageAt,
+        lastTradeAt: output.lastTradeAt,
+
+        trackedTokenCount: output.trackedTokenCount,
+        retainedEventCount: output.retainedEventCount,
+
+        coverage: output.coverage,
+
+        counters: { ...counters },
+
+        latency: output.latency,
+
+        tokenStats: buildCompactTokenStats(
+          output.tokenStats
+        ),
+
+        performance: {
+          liveIntervalMs: SAVE_INTERVAL,
+          archiveIntervalMs: ARCHIVE_SAVE_INTERVAL,
+          liveSaveCount,
+          archiveSaveCount,
+          liveSaveErrors,
+          archiveSaveErrors,
+          lastArchiveSavedAt,
+          lastLiveSaveDurationMs
+        }
+      };
+
+      try {
+        await writeWalletJson(
+          WALLETS_LIVE_FILE,
+          liveOutput
+        );
+
+        liveSaveCount++;
+        lastLiveSaveDurationMs = Date.now() - now;
+
+      } catch (error) {
+        liveSaveErrors++;
+        counters.saveErrors++;
+
+        console.error(
+          "LIVE JSON SAVE ERROR:",
+          safeError(error)
+        );
+      }
+
+      if (archiveDue) {
+        try {
+          await writeWalletJson(
+            WALLETS_FILE,
+            output
+          );
+
+          lastArchiveSavedAt = Date.now();
+          archiveSaveCount++;
+
+        } catch (error) {
+          archiveSaveErrors++;
+          counters.saveErrors++;
+
+          console.error(
+            "ARCHIVE JSON SAVE ERROR:",
+            safeError(error)
+          );
+        }
+      }
     } catch (error) {
       counters.saveErrors++;
 
@@ -2119,6 +2335,31 @@ function printSummary() {
   console.log(
     "JSON kayit hatasi:",
     counters.saveErrors
+  );
+
+  console.log(
+    "Live save count:",
+    liveSaveCount
+  );
+
+  console.log(
+    "Archive save count:",
+    archiveSaveCount
+  );
+
+  console.log(
+    "Live save errors:",
+    liveSaveErrors
+  );
+
+  console.log(
+    "Archive save errors:",
+    archiveSaveErrors
+  );
+
+  console.log(
+    "Live save duration MS:",
+    lastLiveSaveDurationMs
   );
 
   console.log(

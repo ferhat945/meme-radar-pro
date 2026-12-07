@@ -24,7 +24,7 @@ import {
 } from "lucide-react";
 
 // ==================================================
-// MEME RADAR PRO V1.1.0
+// MEME RADAR PRO V1.8.5
 // OPPORTUNITY DASHBOARD
 // ==================================================
 
@@ -70,6 +70,11 @@ type TradeSignal = {
 
 type Token = {
   tradeSignal?: TradeSignal;
+
+  livePriceSol?: NullableNumber;
+  livePriceAgeMs?: NullableNumber;
+  livePriceFresh?: boolean;
+  livePriceCoverageGap?: boolean;
   mint: string;
   name: string;
   symbol: string;
@@ -227,6 +232,8 @@ type OpportunityData = {
   };
 
   diagnostics: {
+    livePriceFreshCount?: number;
+    livePriceEarlyCount?: number;
     walletFreshCount: number;
     curveFreshCount: number;
     marketFreshCount: number;
@@ -256,7 +263,8 @@ type OpportunityData = {
 // CONSTANTS
 // ==================================================
 
-const REFRESH_MS = 5000;
+const REFRESH_MS = 1000;
+const LIVE_PRICE_MAX_AGE_MS = 5000;
 const STALE_MS = 20000;
 const PAGE_SIZE = 50;
 
@@ -406,6 +414,49 @@ function formatAge(seconds: NullableNumber) {
   if (age < 86400) return `${Math.floor(age / 3600)} sa`;
 
   return `${Math.floor(age / 86400)} gün`;
+}
+
+function getLivePriceAge(
+  token: Token,
+  now: number
+): number | null {
+  if (
+    !isNumber(token.livePriceAgeMs) ||
+    token.livePriceAgeMs < 0 ||
+    !isNumber(token.opportunityUpdatedAt) ||
+    token.opportunityUpdatedAt > now + 1000
+  ) {
+    return null;
+  }
+
+  return token.livePriceAgeMs +
+    Math.max(0, now - token.opportunityUpdatedAt);
+}
+
+function isLivePriceCurrent(
+  token: Token,
+  now: number,
+  unavailable: boolean
+) {
+  const age = getLivePriceAge(token, now);
+
+  return (
+    !unavailable &&
+    token.livePriceFresh === true &&
+    token.livePriceCoverageGap === false &&
+    isNumber(token.livePriceSol) &&
+    token.livePriceSol > 0 &&
+    age !== null &&
+    age <= LIVE_PRICE_MAX_AGE_MS
+  );
+}
+
+function formatLiveSolPrice(value: NullableNumber) {
+  if (!isNumber(value) || value <= 0) {
+    return "—";
+  }
+
+  return value.toPrecision(7) + " SOL";
 }
 
 function shortMint(mint: string) {
@@ -574,6 +625,75 @@ function SignalBadge({
   );
 }
 
+
+function LivePriceCell({
+  token,
+  now,
+  unavailable,
+}: {
+  token: Token;
+  now: number;
+  unavailable: boolean;
+}) {
+  const age = getLivePriceAge(token, now);
+
+  const current = isLivePriceCurrent(
+    token,
+    now,
+    unavailable
+  );
+
+  const hasPrice =
+    isNumber(token.livePriceSol) &&
+    token.livePriceSol > 0;
+
+  return (
+    <div className="min-w-[125px] space-y-1">
+      <div
+        className={
+          "whitespace-nowrap font-mono text-xs font-semibold " +
+          (current
+            ? "text-emerald-400"
+            : "text-slate-500")
+        }
+      >
+        {formatLiveSolPrice(token.livePriceSol)}
+      </div>
+
+      <div
+        className={
+          "flex items-center gap-1.5 text-[10px] " +
+          (current
+            ? "text-emerald-400"
+            : "text-amber-400")
+        }
+      >
+        <span
+          className={
+            "h-1.5 w-1.5 rounded-full " +
+            (current
+              ? "bg-emerald-400"
+              : "bg-slate-600")
+          }
+        />
+
+        {!hasPrice
+          ? "Fiyat bekleniyor"
+          : token.livePriceCoverageGap === true
+            ? "Kapsam kesintisi"
+            : current
+              ? "Canli"
+              : "Eski / dogrulanmamis"}
+
+        {age !== null && (
+          <span>
+            {(age / 1000).toFixed(1)} sn
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
 
 function CategoryBadge({
   category,
@@ -1219,10 +1339,58 @@ function TokenDetail({
             </p>
           </Section>
 
+          <Section title="Canli rezerv fiyati">
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+              <div className="rounded-lg border border-slate-800 bg-[#080c14] p-3">
+                <p className="mb-3 text-xs text-slate-500">
+                  SOL / Token
+                </p>
+
+                <LivePriceCell
+                  token={token}
+                  now={now}
+                  unavailable={stale}
+                />
+              </div>
+
+              <Metric
+                label="Veri yasi"
+                value={
+                  getLivePriceAge(token, now) !== null
+                    ? (
+                        getLivePriceAge(token, now)! / 1000
+                      ).toFixed(2) + " sn"
+                    : "—"
+                }
+              />
+
+              <Metric
+                label="Veri kaynagi"
+                value="Pump.fun rezervleri"
+              />
+
+              <Metric
+                label="Kapsam kesintisi"
+                value={
+                  token.livePriceCoverageGap === true
+                    ? "Var"
+                    : token.livePriceCoverageGap === false
+                      ? "Tespit edilmedi"
+                      : "Belirsiz"
+                }
+              />
+            </div>
+
+            <p className="mt-3 text-xs text-amber-400">
+              Rezervlerden hesaplanan referans fiyattir.
+              Jupiter alim veya satim teklifinin yerine gecmez.
+            </p>
+          </Section>
+
           <Section title="Piyasa verileri">
             <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
               <Metric
-                label="Fiyat"
+                label="Market fiyati (USD)"
                 value={formatPrice(token.price)}
               />
 
@@ -1498,6 +1666,14 @@ export default function OpportunityDashboard() {
         /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(token.mint)
     );
   }, [data]);
+
+  const livePriceTokens = allTokens.filter(
+    (token) => isLivePriceCurrent(token, now, !live)
+  );
+
+  const liveEarlyCount = livePriceTokens.filter(
+    (token) => token.earlyEligible === true
+  ).length;
 
   const filteredTokens = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -1827,8 +2003,16 @@ export default function OpportunityDashboard() {
               : "—"}
           </span>
 
-          <span>Yenileme: 5 sn</span>
+          <span>Yenileme: 1 sn</span>
           <span>Panel RPC isteği: 0</span>
+
+          <span className="text-emerald-400">
+            Canli fiyat: {livePriceTokens.length}
+          </span>
+
+          <span className="text-amber-400">
+            Canli erken aday: {liveEarlyCount}
+          </span>
         </div>
       </div>
 
@@ -1929,7 +2113,15 @@ export default function OpportunityDashboard() {
                 </div>
 
                 <div className="text-xs text-slate-300">
-                  {formatPrice(token.price)}
+                  <LivePriceCell
+                    token={token}
+                    now={now}
+                    unavailable={!live}
+                  />
+
+                  <p className="mt-1 text-[10px] text-slate-500">
+                    Market: {formatPrice(token.price)}
+                  </p>
                 </div>
 
                 <SignalBadge
@@ -2256,7 +2448,7 @@ export default function OpportunityDashboard() {
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[1450px] text-left">
+          <table className="w-full min-w-[1620px] text-left">
             <thead className="border-b border-slate-800 bg-[#080c14]">
               <tr>
                 {[
@@ -2270,6 +2462,7 @@ export default function OpportunityDashboard() {
                   "ALICI 5DK",
                   "ALIM %",
                   "CURVE",
+                  "CANLI FIYAT (SOL)",
                   "MCAP",
                   "CREATOR SATIŞ",
                   "VERİ DURUMU",
@@ -2388,6 +2581,14 @@ export default function OpportunityDashboard() {
                     <ScoreBar value={token.curveProgress} />
                   </td>
 
+                  <td className="px-3 py-4">
+                    <LivePriceCell
+                      token={token}
+                      now={now}
+                      unavailable={!live}
+                    />
+                  </td>
+
                   <td className="whitespace-nowrap px-3 py-4 text-xs">
                     {formatMoney(token.marketCap)}
                   </td>
@@ -2444,7 +2645,7 @@ export default function OpportunityDashboard() {
               {visibleTokens.length === 0 && (
                 <tr>
                   <td
-                    colSpan={14}
+                    colSpan={15}
                     className="px-5 py-16 text-center"
                   >
                     <Radar
@@ -2575,7 +2776,7 @@ export default function OpportunityDashboard() {
 
       <div className="flex flex-wrap justify-between gap-2 border-t border-slate-800 pt-4 text-[11px] text-slate-600">
         <span>
-          MEME RADAR PRO V1.8.0 — SMART SIGNAL DASHBOARD
+          MEME RADAR PRO V1.8.5 — LIVE PRICE DASHBOARD
         </span>
 
         <span>

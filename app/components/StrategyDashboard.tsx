@@ -529,6 +529,269 @@ function EquityChart({
   );
 }
 
+
+type DailyResult = {
+  day: string;
+  buys: number;
+  sells: number;
+  wins: number;
+  losses: number;
+  grossProfit: number;
+  grossLoss: number;
+  realizedPnl: number;
+  fees: number;
+};
+
+type ComparisonPortfolio = {
+  mode: string;
+  available: boolean;
+  updatedAt?: number;
+  status?: string;
+  metrics?: Metrics;
+  positions?: Position[];
+  candidateCount?: number;
+  dailyPerformance?: DailyResult[];
+};
+
+function DailyStrategyComparison() {
+  const [portfolios, setPortfolios] =
+    useState<ComparisonPortfolio[]>([]);
+
+  const [comparisonError, setComparisonError] =
+    useState(false);
+
+  const [comparisonNow, setComparisonNow] =
+    useState(0);
+
+  useEffect(() => {
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const controller = new AbortController();
+
+    async function load() {
+      try {
+        const response = await fetch(
+          "/api/strategy-comparison",
+          {
+            cache: "no-store",
+            signal: controller.signal,
+          }
+        );
+
+        if (!response.ok) {
+          throw new Error("API error");
+        }
+
+        const result = await response.json();
+
+        if (!stopped) {
+          setPortfolios(result.portfolios ?? []);
+          setComparisonNow(Date.now());
+          setComparisonError(false);
+        }
+      } catch {
+        if (!stopped) setComparisonError(true);
+      } finally {
+        if (!stopped) {
+          timer = setTimeout(load, 5000);
+        }
+      }
+    }
+
+    void load();
+
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, []);
+
+  const today = new Intl.DateTimeFormat(
+    "sv-SE",
+    {
+      timeZone: "Europe/Istanbul",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }
+  ).format(new Date(comparisonNow));
+
+  return (
+    <section className={PANEL}>
+      <h2 className="text-xl font-bold text-white">
+        Günlük Otomatik Strateji Karşılaştırması
+      </h2>
+
+      <p className="mt-2 text-xs text-slate-400">
+        V1.8.7 • Türkiye saati • Tamamen sanal işlem
+      </p>
+
+      {comparisonError && (
+        <p className="mt-3 text-amber-400">
+          Karşılaştırma verisine ulaşılamadı.
+        </p>
+      )}
+
+      <div className="mt-5 grid gap-4 xl:grid-cols-2">
+        {portfolios.map(portfolio => {
+          const metrics = portfolio.metrics;
+
+          const daily =
+            portfolio.dailyPerformance?.find(
+              item => item.day === today
+            );
+
+          const stale =
+            comparisonError ||
+            !portfolio.updatedAt ||
+            comparisonNow - portfolio.updatedAt > 15000 ||
+            portfolio.status === "stopped";
+
+          const label =
+            portfolio.mode === "opportunity"
+              ? "Fırsat Modu"
+              : "Sinyal Modu";
+
+          return (
+            <div
+              key={portfolio.mode}
+              className="rounded-xl border border-slate-800 bg-[#080c14] p-5"
+            >
+              <h3 className="text-lg font-bold text-cyan-400">
+                {label}
+              </h3>
+
+              <p className="mt-2 text-xs text-slate-400">
+                {!portfolio.available
+                  ? "Motor bekleniyor"
+                  : stale
+                    ? "Son kayıt / güncel değil"
+                    : statusLabel(portfolio.status ?? "")}
+              </p>
+
+              <div className="mt-5 grid grid-cols-2 gap-3">
+                <MetricCard
+                  label="Bugün gerçekleşen net K/Z"
+                  value={money(daily?.realizedPnl)}
+                  color={pnlColor(daily?.realizedPnl)}
+                />
+
+                <MetricCard
+                  label="Portföy değeri"
+                  value={money(stale ? null : metrics?.equity)}
+                />
+
+                <MetricCard
+                  label="Bugünkü toplam kâr"
+                  value={money(daily?.grossProfit)}
+                  color="text-emerald-400"
+                />
+
+                <MetricCard
+                  label="Bugünkü toplam zarar"
+                  value={money(daily?.grossLoss)}
+                  color="text-red-400"
+                />
+
+                <MetricCard
+                  label="Bugünkü alım / satış"
+                  value={daily
+                    ? daily.buys + " / " + daily.sells
+                    : "—"}
+                />
+
+                <MetricCard
+                  label="Açık pozisyon K/Z"
+                  value={money(stale
+                    ? null
+                    : metrics?.unrealizedPnl)}
+                  color={pnlColor(metrics?.unrealizedPnl)}
+                />
+
+                <MetricCard
+                  label="Toplam net K/Z"
+                  value={money(stale ? null : metrics?.totalPnl)}
+                  color={pnlColor(metrics?.totalPnl)}
+                />
+
+                <MetricCard
+                  label="Başarı oranı"
+                  value={percent(metrics?.winRate)}
+                />
+              </div>
+
+              <p className="mt-4 text-xs text-slate-400">
+                Uygun aday: {portfolio.candidateCount ?? 0}
+                {" • "}
+                Açık pozisyon: {metrics?.openPositions ?? 0}
+              </p>
+
+              <div className="mt-4 space-y-2">
+                {(portfolio.positions ?? []).map(position => (
+                  <div
+                    key={position.id}
+                    className="flex justify-between rounded-lg bg-slate-900 p-3 text-sm"
+                  >
+                    <span>{position.symbol}</span>
+                    <span className={pnlColor(position.unrealizedPnl)}>
+                      {money(stale || !position.priceFresh
+                        ? null
+                        : position.unrealizedPnl)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              <h4 className="mb-3 mt-6 font-semibold">
+                Günlük işlem geçmişi
+              </h4>
+
+              <div className="max-h-80 overflow-auto">
+                <table className="w-full whitespace-nowrap text-left text-xs">
+                  <thead className="text-slate-500">
+                    <tr>
+                      <th className="p-2">Tarih</th>
+                      <th className="p-2">Alım</th>
+                      <th className="p-2">Satış</th>
+                      <th className="p-2">Net K/Z</th>
+                    </tr>
+                  </thead>
+
+                  <tbody>
+                    {(portfolio.dailyPerformance ?? [])
+                      .map(day => (
+                        <tr
+                          key={day.day}
+                          className="border-t border-slate-800"
+                        >
+                          <td className="p-2">{day.day}</td>
+                          <td className="p-2">{day.buys}</td>
+                          <td className="p-2">{day.sells}</td>
+                          <td className={
+                            "p-2 " + pnlColor(day.realizedPnl)
+                          }>
+                            {money(day.realizedPnl)}
+                          </td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      <p className="mt-5 text-xs text-slate-500">
+        Sonuçlar referans fiyatlar ve tahmini işlem
+        maliyetleriyle hesaplanır. Gerçek emir gerçekleşmesi
+        veya kazanç garantisi değildir.
+      </p>
+    </section>
+  );
+}
+
 export default function StrategyDashboard() {
   const [data, setData] =
     useState<StrategyData | null>(null);
@@ -835,6 +1098,7 @@ export default function StrategyDashboard() {
 
   return (
     <div className="space-y-6" translate="no">
+      <DailyStrategyComparison />
 
       {/* HEADER */}
 
@@ -853,7 +1117,7 @@ export default function StrategyDashboard() {
 
             <div>
               <h2 className="text-xl font-bold text-white">
-                Strateji Performans Merkezi
+                Eski Strateji Portföyü
               </h2>
 
               <p className="mt-1 text-xs text-slate-500">
