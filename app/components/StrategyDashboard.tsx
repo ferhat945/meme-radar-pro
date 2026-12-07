@@ -542,7 +542,25 @@ type DailyResult = {
   fees: number;
 };
 
+type RealisticDiagnostics = {
+  entryAttempts?: number;
+  acceptedEntries?: number;
+  rejectedEntries?: number;
+  exitAttempts?: number;
+  failedExitQuotes?: number;
+  successfulExitQuotes?: number;
+  unsellablePositions?: number;
+  apiRequests?: number;
+  apiErrors?: number;
+  apiRateLimits?: number;
+  heliusRpcRequests?: number;
+};
+
 type ComparisonPortfolio = {
+  version?: string;
+  sourceStatus?: string;
+  diagnostics?: RealisticDiagnostics | null;
+  closedTrades?: ClosedTrade[];
   mode: string;
   available: boolean;
   updatedAt?: number;
@@ -624,7 +642,7 @@ function DailyStrategyComparison() {
       </h2>
 
       <p className="mt-2 text-xs text-slate-400">
-        V1.8.7 • Türkiye saati • Tamamen sanal işlem
+        V1.8.8 • Türkiye saati • 3 bağımsız sanal strateji
       </p>
 
       {comparisonError && (
@@ -633,7 +651,7 @@ function DailyStrategyComparison() {
         </p>
       )}
 
-      <div className="mt-5 grid gap-4 xl:grid-cols-2">
+      <div className="mt-5 grid gap-4 xl:grid-cols-2 2xl:grid-cols-3">
         {portfolios.map(portfolio => {
           const metrics = portfolio.metrics;
 
@@ -648,10 +666,16 @@ function DailyStrategyComparison() {
             comparisonNow - portfolio.updatedAt > 15000 ||
             portfolio.status === "stopped";
 
+          const realistic = portfolio.mode === "realistic";
+
+          const diagnostics = portfolio.diagnostics;
+
           const label =
             portfolio.mode === "opportunity"
               ? "Fırsat Modu"
-              : "Sinyal Modu";
+              : portfolio.mode === "signal"
+                ? "Sinyal Modu"
+                : "Jupiter Gerçekçi Mod";
 
           return (
             <div
@@ -661,6 +685,12 @@ function DailyStrategyComparison() {
               <h3 className="text-lg font-bold text-cyan-400">
                 {label}
               </h3>
+
+              {realistic && (
+                <p className="mt-2 text-xs text-emerald-400">
+                  Jupiter teklif tabanlı sanal işlem
+                </p>
+              )}
 
               <p className="mt-2 text-xs text-slate-400">
                 {!portfolio.available
@@ -743,6 +773,177 @@ function DailyStrategyComparison() {
                 ))}
               </div>
 
+              {realistic && (
+                <div className="mt-5 space-y-4">
+
+                  <div className="rounded-lg border border-cyan-500/20 bg-cyan-500/5 p-4">
+
+                    <h4 className="font-semibold text-cyan-400">
+                      Jupiter İşlem Kontrolleri
+                    </h4>
+
+                    <div className="mt-4 grid grid-cols-2 gap-3">
+
+                      <MetricCard
+                        label="Nakit USDC"
+                        value={money(metrics?.cash)}
+                        color="text-emerald-400"
+                      />
+
+                      <MetricCard
+                        label="Alım denemesi"
+                        value={numberText(
+                          diagnostics?.entryAttempts
+                        )}
+                      />
+
+                      <MetricCard
+                        label="Kabul edilen alım"
+                        value={numberText(
+                          diagnostics?.acceptedEntries
+                        )}
+                        color="text-emerald-400"
+                      />
+
+                      <MetricCard
+                        label="Reddedilen alım"
+                        value={numberText(
+                          diagnostics?.rejectedEntries
+                        )}
+                        color="text-amber-400"
+                      />
+
+                      <MetricCard
+                        label="Başarılı satış teklifi"
+                        value={numberText(
+                          diagnostics?.successfulExitQuotes
+                        )}
+                        color="text-emerald-400"
+                      />
+
+                      <MetricCard
+                        label="Başarısız satış teklifi"
+                        value={numberText(
+                          diagnostics?.failedExitQuotes
+                        )}
+                        color="text-red-400"
+                      />
+
+                      <MetricCard
+                        label="Satış teklifi alınamayan"
+                        value={numberText(
+                          diagnostics?.unsellablePositions
+                        )}
+                        color="text-amber-400"
+                      />
+
+                      <MetricCard
+                        label="Tahmini işlem maliyeti"
+                        value={money(metrics?.totalFees)}
+                      />
+
+                      <MetricCard
+                        label="Jupiter API sorgusu"
+                        value={numberText(
+                          diagnostics?.apiRequests
+                        )}
+                      />
+
+                      <MetricCard
+                        label="Jupiter API hatası"
+                        value={numberText(
+                          diagnostics?.apiErrors
+                        )}
+                      />
+
+                      <MetricCard
+                        label="API limit hatası"
+                        value={numberText(
+                          diagnostics?.apiRateLimits
+                        )}
+                      />
+
+                      <MetricCard
+                        label="Helius RPC sorgusu"
+                        value={numberText(
+                          diagnostics?.heliusRpcRequests
+                        )}
+                      />
+
+                    </div>
+
+                    <p className="mt-4 text-xs text-slate-400">
+                      Gerçek cüzdan ve işlem imzalama kapalı.
+                      Jupiter teklifleri gerçek işlem
+                      gerçekleşmesini garanti etmez.
+                    </p>
+
+                  </div>
+
+                  <h4 className="font-semibold text-white">
+                    Gerçekçi Mod Kapanan İşlemler
+                  </h4>
+
+                  <div className="max-h-80 overflow-auto">
+                    <table className="w-full whitespace-nowrap text-left text-xs">
+
+                      <thead className="text-slate-500">
+                        <tr>
+                          <th className="p-2">Token</th>
+                          <th className="p-2">Maliyet</th>
+                          <th className="p-2">Satış</th>
+                          <th className="p-2">Net K/Z</th>
+                        </tr>
+                      </thead>
+
+                      <tbody>
+                        {(portfolio.closedTrades ?? [])
+                          .slice()
+                          .sort((a, b) => b.closedAt - a.closedAt)
+                          .slice(0, 50)
+                          .map(trade => (
+                            <tr
+                              key={trade.id}
+                              className="border-t border-slate-800"
+                            >
+                              <td className="p-2">
+                                {trade.symbol}
+                              </td>
+
+                              <td className="p-2">
+                                {money(trade.cost)}
+                              </td>
+
+                              <td className="p-2">
+                                {money(trade.proceeds)}
+                              </td>
+
+                              <td className={
+                                "p-2 " + pnlColor(trade.pnl)
+                              }>
+                                {money(trade.pnl)}
+                              </td>
+                            </tr>
+                          ))}
+
+                        {(portfolio.closedTrades ?? []).length === 0 && (
+                          <tr>
+                            <td
+                              colSpan={4}
+                              className="p-5 text-center text-slate-500"
+                            >
+                              Henüz kapanan işlem yok.
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+
+                    </table>
+                  </div>
+
+                </div>
+              )}
+
               <h4 className="mb-3 mt-6 font-semibold">
                 Günlük işlem geçmişi
               </h4>
@@ -784,8 +985,9 @@ function DailyStrategyComparison() {
       </div>
 
       <p className="mt-5 text-xs text-slate-500">
-        Sonuçlar referans fiyatlar ve tahmini işlem
-        maliyetleriyle hesaplanır. Gerçek emir gerçekleşmesi
+        Fırsat ve Sinyal modları referans fiyatları,
+        Gerçekçi Mod Jupiter işlem tekliflerini kullanır.
+        Tüm sonuçlar sanaldır. Gerçek emir gerçekleşmesi
         veya kazanç garantisi değildir.
       </p>
     </section>
