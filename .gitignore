@@ -45,3 +45,16 @@ next-env.d.ts
 /backups/
 *.log
 *-backup.mjs
+
+# V3.3.0 - Local files and secrets
+.env
+.env.*
+/data/
+/backups/
+*.zip
+*.bak
+*.log
+*.pem
+*.key
+/node_modules/
+/.next/

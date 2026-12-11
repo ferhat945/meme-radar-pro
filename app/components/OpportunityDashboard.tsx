@@ -1,5 +1,7 @@
 "use client";
 
+import EarlyOpportunityPanel from "./EarlyOpportunityPanel";
+
 import { useEffect, useMemo, useState } from "react";
 
 import {
@@ -1516,7 +1518,7 @@ function TokenDetail({
 // MAIN DASHBOARD
 // ==================================================
 
-export default function OpportunityDashboard() {
+function ExistingOpportunityDashboard() {
   const [data, setData] =
     useState<OpportunityData | null>(null);
 
@@ -2809,5 +2811,14 @@ export default function OpportunityDashboard() {
         </div>
       )}
     </div>
+  );
+}
+
+export default function OpportunityDashboard() {
+  return (
+    <>
+      <EarlyOpportunityPanel />
+      <ExistingOpportunityDashboard />
+    </>
   );
 }

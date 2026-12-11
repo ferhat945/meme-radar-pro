@@ -1,4 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import fs from "node:fs";
+import path from "node:path";
 
 export const WSOL =
   "So11111111111111111111111111111111111111112";
@@ -8,17 +10,72 @@ export const USDC =
 
 const API = "https://api.jup.ag/swap/v1/quote";
 
-export const SETTINGS = Object.freeze({
+const DEFAULT_SETTINGS = Object.freeze({
   slippageBps: 100,
   maxImpactPct: 2,
   maxQuoteAgeMs: 2000,
-  minRealSol: 30,
+  minRealSol: 5,
   minLiquidityUsd: 10000,
   maxRoundTripLossPct: 5,
   requestIntervalMs: 1200,
   timeoutMs: 5000,
   cooldownMs: 60000,
 });
+
+
+const CONFIG_FILE = path.join(
+  process.cwd(),
+  "data",
+  "strategy-realistic-config.json"
+);
+
+let activeSettings = { ...DEFAULT_SETTINGS };
+
+export const SETTINGS = new Proxy(
+  { ...DEFAULT_SETTINGS },
+  {
+    get(target, key) {
+      return activeSettings[key] ?? target[key];
+    }
+  }
+);
+
+export function reloadExecutionSettings() {
+  const saved = JSON.parse(
+    fs.readFileSync(CONFIG_FILE, "utf8")
+  );
+
+  const next = { ...DEFAULT_SETTINGS };
+
+  const limits = {
+    slippageBps: [10, 500],
+    maxImpactPct: [0.1, 10],
+    maxRoundTripLossPct: [1, 15],
+    maxQuoteAgeMs: [1000, 5000],
+  };
+
+  for (const [key, range] of Object.entries(limits)) {
+    const value = saved[key] ?? DEFAULT_SETTINGS[key];
+
+    if (
+      typeof value !== "number" ||
+      !Number.isFinite(value) ||
+      value < range[0] ||
+      value > range[1]
+    ) {
+      throw new Error("INVALID_JUPITER_SETTING_" + key);
+    }
+
+    next[key] = value;
+  }
+
+  if (!Number.isInteger(next.slippageBps)) {
+    throw new Error("INVALID_SLIPPAGE_BPS");
+  }
+
+  activeSettings = next;
+  return { ...activeSettings };
+}
 
 let lastRequestAt = 0;
 let blockedUntil = 0;
@@ -307,6 +364,8 @@ export async function checkExit(
   mint,
   tokenAmountRaw
 ) {
+  reloadExecutionSettings();
+
   const quote = await getQuote(
     mint,
     USDC,
@@ -332,9 +391,47 @@ export async function checkExit(
 }
 export async function checkDynamicEntry(
   mint,
-  availableUsdc = 150
+  availableUsdc = 150,
+  minimumUsdc = 25
 ) {
-  const budgets = [150, 100, 50, 25];
+  reloadExecutionSettings();
+
+  const maximum = Math.min(150, availableUsdc);
+  const minimum = Math.max(5, minimumUsdc);
+
+  if (
+    !Number.isFinite(maximum) ||
+    !Number.isFinite(minimum) ||
+    maximum < minimum
+  ) {
+    return {
+      mint,
+      accepted: false,
+      selectedBudget: null,
+      attempts: [{
+        reason: "INSUFFICIENT_BUDGET",
+        timestamp: Date.now(),
+      }],
+      checkedAt: Date.now(),
+    };
+  }
+
+  const budgets = [
+    ...new Set([
+      Math.floor(maximum * 100) / 100,
+      100,
+      75,
+      50,
+      25,
+      15,
+      10,
+      minimum,
+    ])
+  ]
+    .filter(value =>
+      value >= minimum && value <= maximum
+    )
+    .sort((a, b) => b - a);
 
   const attempts = [];
 

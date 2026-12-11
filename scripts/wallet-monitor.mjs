@@ -2029,6 +2029,123 @@ async function saveData() {
           safeError(error)
         );
       }
+      // EARLY_TRADE_FEED_V193
+      // Independent output for early opportunity engine.
+      try {
+        const earlyTrades = [];
+
+        for (const event of sorted) {
+          const timestamp = Number(event.timestamp);
+
+          if (
+            !Number.isFinite(timestamp) ||
+            timestamp < now - 60000 ||
+            timestamp > now
+          ) {
+            continue;
+          }
+
+          if (
+            event.eventQuoteStatus !== "sol" ||
+            event.eventLayout !== "extended_quote" ||
+            event.commitment !== "confirmed"
+          ) {
+            continue;
+          }
+
+          if (
+            event.side !== "buy" &&
+            event.side !== "sell"
+          ) {
+            continue;
+          }
+
+          const solAmount =
+            Number(event.quoteAmountRaw) / 1e9;
+
+          const realSolReserves =
+            Number(event.realQuoteReservesRaw) / 1e9;
+
+          if (
+            !Number.isFinite(solAmount) ||
+            solAmount <= 0 ||
+            !Number.isFinite(realSolReserves) ||
+            realSolReserves < 0
+          ) {
+            continue;
+          }
+
+          earlyTrades.push({
+            id: event.id,
+            mint: event.mint,
+            wallet: event.wallet,
+
+            side: event.side,
+            timestamp,
+            detectedAt: event.detectedAt ?? null,
+
+            slot: event.slot ?? null,
+            logIndex: event.logIndex ?? null,
+
+            symbol: event.symbol ?? null,
+            name: event.name ?? null,
+
+            solAmount,
+            realSolReserves,
+
+            creator:
+              event.eventCreator ??
+              event.creator ??
+              null,
+
+            isCreator:
+              event.isCreator === true ||
+              (
+                Boolean(event.eventCreator) &&
+                event.wallet === event.eventCreator
+              ),
+
+            isWhale: event.isWhale === true,
+
+            commitment: event.commitment,
+
+            independentlyVerified:
+              event.layoutIndependentlyVerified === true
+          });
+        }
+
+        const earlyFeed = {
+          version: "1.9.3",
+
+          updatedAt: now,
+
+          connected:
+            channels.confirmed.connected,
+
+          coverage: output.coverage,
+
+          windowMs: 60000,
+
+          heliusRpcRequests: 0,
+
+          eventCount: earlyTrades.length,
+
+          events: earlyTrades
+        };
+
+        await writeWalletJson(
+          process.cwd() + "/data/early-trades.json",
+          earlyFeed
+        );
+
+      } catch (earlyFeedError) {
+        console.error(
+          "EARLY FEED ERROR:",
+          safeError(earlyFeedError)
+        );
+      }
+
+
 
       if (archiveDue) {
         try {

@@ -15,7 +15,7 @@ import {
 // REALISTIC PAPER TRADING ENGINE
 // ==========================================
 
-const VERSION = "1.8.8";
+const VERSION = "1.8.9";
 const STRATEGY_MODE = "realistic";
 
 const DATA_DIR = path.join(process.cwd(), "data");
@@ -36,6 +36,11 @@ const OPPORTUNITY_FILE = path.join(
 );
 
 const DEFAULT_CONFIG = {
+  smartExitEnabled: 1,
+  earlyProfitUsdc: 5,
+  profitProtectionStartPercent: 5,
+  trailingDrawdownPercent: 3,
+  earlyExitOnWeakness: 1,
   enabled: true,
   initialBalance: 5000,
   tradeBudget: 150,
@@ -181,13 +186,18 @@ function loadConfig() {
   };
 
   const limits = {
+    smartExitEnabled: [0, 1],
+    earlyProfitUsdc: [0, 10000],
+    profitProtectionStartPercent: [1, 1000],
+    trailingDrawdownPercent: [0.5, 50],
+    earlyExitOnWeakness: [0, 1],
     initialBalance: [1, 1000000],
-    tradeBudget: [25, 150],
-    minTradeBudget: [25, 150],
-    maxPositions: [1, 5],
-    minOpportunityScore: [60, 100],
-    minDataQualityScore: [60, 70],
-    minRealSol: [30, 1000000],
+    tradeBudget: [5, 150],
+    minTradeBudget: [5, 150],
+    maxPositions: [1, 20],
+    minOpportunityScore: [0, 100],
+    minDataQualityScore: [0, 70],
+    minRealSol: [5, 1000000],
     stopLossPercent: [1, 99],
     takeProfitPercent: [1, 10000],
     estimatedNetworkFeeUsdc: [0, 100],
@@ -215,6 +225,15 @@ function loadConfig() {
     next.minTradeBudget > next.tradeBudget
   ) {
     throw new Error("INVALID_CONFIG");
+  }
+
+  if (
+    ![0, 1].includes(next.smartExitEnabled) ||
+    ![0, 1].includes(next.earlyExitOnWeakness)
+  ) {
+    throw new Error(
+      "INVALID_SMART_EXIT_SWITCH"
+    );
   }
 
   return next;
@@ -293,7 +312,7 @@ function loadState() {
   const saved = readJson(STATE_FILE);
 
   if (
-    saved.version !== VERSION ||
+    !["1.8.8", "1.8.9", VERSION].includes(saved.version) ||
     saved.strategyMode !== STRATEGY_MODE ||
     saved.simulation !== true ||
     saved.realTrading !== false ||
@@ -686,7 +705,8 @@ async function buy(token, source) {
   try {
     result = await checkDynamicEntry(
       token.mint,
-      availableBudget
+      availableBudget,
+      config.minTradeBudget
     );
   } catch (error) {
     recordRejection(
@@ -1107,6 +1127,201 @@ function getRiskExitReason(position, source) {
 // POSITION MANAGEMENT
 // ==========================================
 
+
+function getSmartExitReason(
+  position,
+  exit,
+  source
+) {
+  if (
+    !Number.isFinite(exit.returnPercent)
+  ) {
+    return null;
+  }
+
+  const currentReturn = exit.returnPercent;
+
+  const currentPnl =
+    Number.isFinite(exit.pnl)
+      ? exit.pnl
+      : Number.isFinite(position.unrealizedPnl)
+        ? position.unrealizedPnl
+        : null;
+
+  const previousPeak =
+    Number.isFinite(position.smartPeakReturnPercent)
+      ? position.smartPeakReturnPercent
+      : currentReturn;
+
+  const peak = Math.max(
+    previousPeak,
+    currentReturn
+  );
+
+  position.smartPeakReturnPercent = peak;
+  position.smartPeakUpdatedAt = Date.now();
+
+  if (config.smartExitEnabled !== 1) {
+    position.smartProtectionArmed = false;
+    position.smartProtectionFloorPercent = null;
+    return null;
+  }
+
+  // =====================================
+  // TRAILING PROFIT PROTECTION
+  // =====================================
+
+  const activation =
+    config.profitProtectionStartPercent;
+
+  const drawdown =
+    config.trailingDrawdownPercent;
+
+  const protectionArmed =
+    peak >= activation;
+
+  const protectionFloor =
+    protectionArmed
+      ? Math.max(0, peak - drawdown)
+      : null;
+
+  position.smartProtectionArmed =
+    protectionArmed;
+
+  position.smartProtectionFloorPercent =
+    protectionFloor;
+
+  if (
+    protectionArmed &&
+    currentReturn <= protectionFloor
+  ) {
+    return "trailing_profit";
+  }
+
+  // =====================================
+  // FRESH MARKET / WALLET EVIDENCE
+  // =====================================
+
+  const token =
+    source?.tokenStats?.[position.mint];
+
+  const sourceFresh =
+    Number.isFinite(source?.updatedAt) &&
+    Date.now() - source.updatedAt >= -1000 &&
+    Date.now() - source.updatedAt <=
+      config.maxDataAgeMs;
+
+  const signal = sourceFresh
+    ? getFreshSignal(token, source)
+    : null;
+
+  const walletFresh =
+    sourceFresh &&
+    token?.walletFresh === true;
+
+  const stats =
+    token?.walletStats1m;
+
+  function firstNumber(...values) {
+    for (const value of values) {
+      if (
+        typeof value === "number" &&
+        Number.isFinite(value)
+      ) {
+        return value;
+      }
+    }
+
+    return null;
+  }
+
+  const netSol = firstNumber(
+    stats?.netSol,
+    stats?.netFlowSol,
+    token?.walletNetSol1m
+  );
+
+  const buyRatio = firstNumber(
+    stats?.buyRatio,
+    stats?.buyRatioPercent,
+    token?.walletBuyRatio1m
+  );
+
+  const creatorSells = firstNumber(
+    stats?.creatorSells,
+    stats?.creatorSellCount,
+    token?.creatorSells1m
+  );
+
+  // Negative flow is used only when fresh.
+  // Unknown fields do not become risk signals.
+
+  const negativeFlow =
+    walletFresh &&
+    netSol !== null &&
+    netSol < 0;
+
+  const creatorSelling =
+    walletFresh &&
+    creatorSells !== null &&
+    creatorSells > 0;
+
+  const weakMomentum =
+    signal?.type === "SELL" ||
+    signal?.type === "AVOID" ||
+    negativeFlow ||
+    creatorSelling;
+
+  const strongMomentum =
+    signal?.type === "STRONG_BUY" ||
+    (
+      signal?.type === "BUY" &&
+      walletFresh &&
+      netSol !== null &&
+      netSol > 0 &&
+      !creatorSelling
+    );
+
+  position.smartExitAnalysis = {
+    updatedAt: Date.now(),
+    sourceFresh,
+    walletFresh,
+    netSol,
+    buyRatio,
+    creatorSells,
+    weakMomentum,
+    strongMomentum,
+    currentPnl,
+    currentReturn,
+    peakReturnPercent: peak,
+    protectionFloorPercent: protectionFloor,
+  };
+
+  // =====================================
+  // EARLY NET PROFIT EXIT
+  // =====================================
+
+  const profitTargetReached =
+    config.earlyProfitUsdc > 0 &&
+    currentPnl !== null &&
+    currentPnl >= config.earlyProfitUsdc;
+
+  if (profitTargetReached) {
+    // Strong momentum can continue running.
+    // The trailing protection remains active.
+
+    if (
+      config.earlyExitOnWeakness === 0 ||
+      weakMomentum ||
+      !strongMomentum
+    ) {
+      return "early_profit";
+    }
+  }
+
+  return null;
+}
+
 async function managePositions() {
   for (const position of [...state.positions]) {
     if (stopping) break;
@@ -1192,6 +1407,16 @@ async function managePositions() {
         rules.takeProfitPercent
     ) {
       reason = "take_profit";
+    }
+
+    const smartReason = getSmartExitReason(
+      position,
+      exit,
+      source
+    );
+
+    if (!reason && smartReason) {
+      reason = smartReason;
     }
 
     if (reason) {

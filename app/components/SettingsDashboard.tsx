@@ -2,6 +2,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import JupiterSettingsPanel from "./JupiterSettingsPanel";
 
 import {
   Settings,
@@ -635,6 +636,8 @@ export default function SettingsDashboard() {
       className="space-y-6"
       translate="no"
     >
+
+      <JupiterSettingsPanel />
 
       {/* HEADER */}
 

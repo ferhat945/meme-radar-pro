@@ -6,6 +6,7 @@ import OpportunityDashboard from "./components/OpportunityDashboard";
 import TokenAnalysisDashboard from "./components/TokenAnalysisDashboard";
 import PaperTradingDashboard from "./components/PaperTradingDashboard";
 import StrategyDashboard from "./components/StrategyDashboard";
+import RealTradingDashboard from "./components/RealTradingDashboard";
 import SettingsDashboard from "./components/SettingsDashboard";
 
 import { useEffect, useState } from "react";
@@ -128,6 +129,7 @@ const menu = [
   { name: "Cüzdan Takibi", icon: Wallet },
   { name: "Takip Listem", icon: Star },
   { name: "Sanal İşlemler", icon: Activity },
+  { name: "Gerçek İşlemler", icon: Wallet },
   { name: "Strateji Performansı", icon: Activity },
   { name: "Ayarlar", icon: Settings },
 ];
@@ -2023,6 +2025,8 @@ export default function Home() {
             <StrategyDashboard />
           ) : active === "Sanal İşlemler" ? (
             <PaperTradingDashboard />
+          ) : active === "Gerçek İşlemler" ? (
+            <RealTradingDashboard />
           ) : active === "Token Analizi" ? (
             <TokenAnalysisDashboard
               key="analysis"

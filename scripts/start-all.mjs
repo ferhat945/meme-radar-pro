@@ -7,10 +7,10 @@ import readline from "node:readline";
 
 // ==========================================
 // MEME RADAR PRO
-// SYSTEM LAUNCHER V1.8.8
+// SYSTEM LAUNCHER V2.0.0
 // ==========================================
 
-const VERSION = "1.8.8";
+const VERSION = "2.0.0";
 
 const ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -105,6 +105,15 @@ const SERVICES = [
     requiresLiveData: true,
   },
   { name: "STRATEGY-REALISTIC", file: "scripts/strategy-realistic-monitor.mjs", args: [], color: COLORS.green, requiresRpc: false, requiresLiveData: true },
+
+  {
+    name: "EARLY-OPPORTUNITY",
+    file: "scripts/early-opportunity-monitor.mjs",
+    args: [],
+    color: COLORS.cyan,
+    requiresRpc: false,
+    requiresLiveData: true,
+  },
 ];
 
 const children = new Map();
@@ -291,7 +300,7 @@ function checkExistingProcesses() {
     : [parsed];
 
   const pattern =
-    /(?:start-all|pump-monitor|wallet-monitor|curve-monitor|security-monitor|market-monitor|opportunity-monitor|strategy-monitor|strategy-opportunity-monitor|strategy-signal-monitor|strategy-realistic-monitor|strategy-comparison|metadata-monitor)\.mjs/i;
+    /(?:start-all|pump-monitor|wallet-monitor|curve-monitor|security-monitor|market-monitor|opportunity-monitor|strategy-monitor|strategy-opportunity-monitor|strategy-signal-monitor|strategy-realistic-monitor|strategy-comparison|metadata-monitor|early-opportunity-monitor)\.mjs/i;
 
   const existing = processes.filter((item) => {
     if (Number(item.ProcessId) === process.pid) {
@@ -597,6 +606,9 @@ async function main() {
   console.log("Independent Pump engine: DISABLED");
   console.log("Metadata engine: DISABLED");
   console.log("Central stream: ENABLED IN FULL MODE");
+  console.log("Early opportunity engine: ENABLED IN FULL MODE");
+  console.log("Early opportunity pricing: JUPITER");
+  console.log("Early opportunity additional Helius RPC: ZERO");
   console.log("Duplicate protection: ACTIVE ON WINDOWS");
   console.log("Automatic restart: ACTIVE");
   console.log("Real transactions: DISABLED");
