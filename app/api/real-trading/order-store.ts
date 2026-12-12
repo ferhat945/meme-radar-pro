@@ -16,7 +16,7 @@ import {
   createHash,
 } from "node:crypto";
 
-const VERSION = "2.1.6";
+const VERSION = "2.1.7";
 
 const STORE_DIR = path.join(
   process.cwd(),
@@ -246,6 +246,48 @@ export async function getOrder(
 
     throw error;
   }
+}
+
+// Caller must hold the wallet operation lock.
+export async function expireUnsubmittedOrder(
+  id: string,
+  address: string
+): Promise<StoredOrder> {
+  const order = await getOrder(id);
+
+  if (!order || order.address !== address) {
+    throw new Error("ORDER_MISMATCH");
+  }
+
+  if (
+    !["prepared", "expired"].includes(order.status) ||
+    order.signature !== null ||
+    order.submittedAt !== null ||
+    order.confirmedAt !== null
+  ) {
+    throw new Error("SUBMISSION_STATE_UNCERTAIN");
+  }
+
+  try {
+    await readFile(orderPath(id) + ".submit.lock");
+    throw new Error("SUBMISSION_LOCK_EXISTS");
+  } catch (error) {
+    if (
+      (error as NodeJS.ErrnoException).code !== "ENOENT"
+    ) {
+      throw error;
+    }
+  }
+
+  if (order.status === "prepared") {
+    order.status = "expired";
+    order.error = "RECOVERED_BEFORE_SUBMISSION";
+    order.updatedAt = Date.now();
+
+    await saveOrder(order);
+  }
+
+  return order;
 }
 
 export async function claimOrder(

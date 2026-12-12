@@ -13,7 +13,10 @@ import path from "node:path";
 
 import { PublicKey } from "@solana/web3.js";
 
-import { getOrder } from "./order-store";
+import {
+  getOrder,
+  expireUnsubmittedOrder,
+} from "./order-store";
 
 const DIRECTORY = path.join(
   process.cwd(),
@@ -264,5 +267,42 @@ export async function releaseWalletLock(
     released: true,
     address,
     orderId,
+  };
+}
+
+
+// Caller must hold the wallet operation lock.
+export async function recoverUnsubmittedWalletLock(
+  address: string,
+  orderId: string
+) {
+  const filename = lockPath(address);
+  const handle = await open(filename, "r");
+
+  try {
+    const content = await handle.readFile("utf8");
+    const lock = JSON.parse(content);
+
+    if (
+      lock.address !== address ||
+      lock.orderId !== orderId
+    ) {
+      throw new Error("WALLET_LOCK_MISMATCH");
+    }
+  } finally {
+    await handle.close();
+  }
+
+  const order = await expireUnsubmittedOrder(
+    orderId,
+    address
+  );
+
+  await unlink(filename);
+
+  return {
+    order,
+    released: true,
+    retryAllowed: false,
   };
 }

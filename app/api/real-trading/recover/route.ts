@@ -15,9 +15,10 @@ import {
 
 import {
   releaseWalletLock,
+  recoverUnsubmittedWalletLock,
 } from "../wallet-guard";
 
-const VERSION = "3.0.1";
+const VERSION = "3.0.2";
 
 const recovering = new Set<string>();
 
@@ -134,6 +135,43 @@ async function handlePost(request: Request) {
         heliusRpcRequests: 0,
         version: VERSION,
       });
+    }
+
+    if (
+      order.status === "prepared" ||
+      order.status === "expired"
+    ) {
+      try {
+        const result =
+          await recoverUnsubmittedWalletLock(
+            address,
+            orderId
+          );
+
+        return respond({
+          success: true,
+          order: publicOrder(result.order),
+          status: result.order.status,
+          resolved: true,
+          walletLockReleased: result.released,
+          retryAllowed: false,
+          blockchainConfirmed: false,
+          balanceChangesVerified: false,
+          heliusRpcRequests: 0,
+          version: VERSION,
+        });
+      } catch (error) {
+        return respond({
+          success: false,
+          error: error instanceof Error
+            ? error.message
+            : "UNSUBMITTED_RECOVERY_FAILED",
+          retryAllowed: false,
+          manualReviewRequired: true,
+          heliusRpcRequests: 0,
+          version: VERSION,
+        }, 409);
+      }
     }
 
     if (
