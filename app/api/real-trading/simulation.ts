@@ -11,7 +11,7 @@ import { verifyEconomics } from "./economics";
 
 import { resolveAddressTables } from "./address-tables";
 
-const VERSION = "3.0.5";
+const VERSION = "3.0.6";
 
 const RPC_TIMEOUT_MS = 8000;
 
@@ -217,44 +217,75 @@ let solSnapshotPassed = false;
       );
     }
 
-    rpcRequests += 4;
+    const MAX_SNAPSHOT_ATTEMPTS = 3;
 
-    const [
-      balanceResult,
-      feeResult,
-      accountResult,
-      simulationResult,
-    ] = await Promise.all([
-      rpc("getBalance", [
-        address,
-        {
-          commitment: "confirmed",
-        },
-      ]),
+    const walletIndexForSnapshot =
+      accountKeys.indexOf(address);
 
-      rpc("getFeeForMessage", [
-        messageBase64,
-        {
-          commitment: "confirmed",
-        },
-      ]),
+    async function readSnapshot() {
+      rpcRequests += 2;
 
-      rpc("getMultipleAccounts", [
-        accountKeys,
-        {
-          commitment: "confirmed",
-          encoding: "base64",
-        },
-      ]),
+      const [fee, accounts] = await Promise.all([
+        rpc("getFeeForMessage", [
+          messageBase64,
+          { commitment: "confirmed" },
+        ]),
 
-      rpc("simulateTransaction", [
+        rpc("getMultipleAccounts", [
+          accountKeys,
+          {
+            commitment: "confirmed",
+            encoding: "base64",
+            minContextSlot: resolvedTables.slot ?? 0,
+          },
+        ]),
+      ]);
+
+      const wallet =
+        accounts?.value?.[walletIndexForSnapshot];
+
+      if (
+        !wallet ||
+        wallet.owner !== "11111111111111111111111111111111" ||
+        wallet.executable !== false ||
+        !Number.isSafeInteger(wallet.lamports) ||
+        wallet.lamports < 0
+      ) {
+        throw new Error("INVALID_WALLET_SNAPSHOT");
+      }
+
+      const balance = {
+        context: accounts.context,
+        value: wallet.lamports,
+      };
+
+      const slots = [
+        fee?.context?.slot,
+        accounts?.context?.slot,
+      ];
+
+      if (
+        !slots.every(
+          slot => Number.isSafeInteger(slot) && slot >= 0
+        )
+      ) {
+        throw new Error("RPC_SNAPSHOT_SLOT_UNAVAILABLE");
+      }
+
+      const minContextSlot = Math.max(
+        ...slots,
+        resolvedTables.slot ?? 0
+      );
+
+      rpcRequests++;
+
+      const simulated = await rpc("simulateTransaction", [
         input.transaction,
         {
           encoding: "base64",
           commitment: "confirmed",
-
+          minContextSlot,
           sigVerify: false,
-
           replaceRecentBlockhash: false,
 
           accounts: {
@@ -262,8 +293,43 @@ let solSnapshotPassed = false;
             addresses: accountKeys,
           },
         },
-      ]),
-    ]);
+      ]);
+
+      return {
+        balance,
+        fee,
+        accounts,
+        simulated,
+      };
+    }
+
+    let snapshot = await readSnapshot();
+
+    for (
+      let attempt = 1;
+      attempt < MAX_SNAPSHOT_ATTEMPTS;
+      attempt++
+    ) {
+      if (snapshot.simulated?.value?.err !== null) {
+        break;
+      }
+
+      const slot = snapshot.simulated?.context?.slot;
+
+      if (
+        Number.isSafeInteger(slot) &&
+        snapshot.accounts?.context?.slot === slot
+      ) {
+        break;
+      }
+
+      snapshot = await readSnapshot();
+    }
+
+    const balanceResult = snapshot.balance;
+    const feeResult = snapshot.fee;
+    const accountResult = snapshot.accounts;
+    const simulationResult = snapshot.simulated;
 
     if (
       !Number.isSafeInteger(

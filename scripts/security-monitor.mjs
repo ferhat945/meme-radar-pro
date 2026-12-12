@@ -9,7 +9,7 @@ dotenv.config({ path: ".env.local" });
 // DYNAMIC SECURITY ENGINE V1.0.2
 // ==================================================
 
-const VERSION = "1.7.1";
+const VERSION = "1.7.2";
 
 const RPC_URL =
   process.env.HELIUS_RPC_URL ||
@@ -45,13 +45,13 @@ const STATUS_FILE = path.join(
   "security-status.json"
 );
 
-const REFRESH_INTERVAL = 10000;
+const REFRESH_INTERVAL = 2000;
 
 const MAX_TOKENS_PER_ROUND = 5;
 
 const MAX_PRIORITY_PER_ROUND = 4;
 
-const REQUEST_DELAY = 1200;
+const REQUEST_DELAY = 300;
 
 const CACHE_DURATION = 300000;
 
@@ -1767,6 +1767,9 @@ function selectNextToken({
   }
 
   const candidates = [];
+  const requested = safeObject(readJson(path.join(DATA_DIR, "real-security-request.json"), {}));
+  const requestedMint = validAddress(requested.mint) &&
+    isFresh(requested.requestedAt, 60000, now) ? requested.mint : null;
 
   for (const token of unique.values()) {
     if (
@@ -1775,11 +1778,16 @@ function selectNextToken({
       continue;
     }
 
-    const priority =
-      priorityMap.get(token.mint);
+    const prior = security[token.mint];
+    const requestedRefresh = token.mint === requestedMint &&
+      now - (prior?.securityAttemptAt ?? 0) >= 10000 &&
+      (prior?.securityStatus !== "analyzed" || !isFresh(prior?.securityUpdatedAt, 120000, now));
+    const priority = requestedRefresh
+      ? { score: 101, updatedAt: requested.requestedAt }
+      : priorityMap.get(token.mint);
 
     if (
-      !needsAnalysis(
+      !requestedRefresh && !needsAnalysis(
         token,
         curves[token.mint],
         priority,
@@ -1840,6 +1848,22 @@ function selectNextToken({
         (a.token.detectedAt ?? 0)
       );
     });
+
+  const manual = priorityCandidates.find(
+    item =>
+      item.token.mint === requestedMint &&
+      item.priority.score === 101
+  );
+
+  if (manual) {
+    return {
+      token: manual.token,
+      type: "priority",
+      score: 101,
+      reason: "manual_security_priority",
+      opportunityUpdatedAt: manual.priority.updatedAt
+    };
+  }
 
   // PRIORITY QUOTA
 
@@ -2491,9 +2515,35 @@ async function start() {
     }
 
     if (!stopping) {
-      await sleep(
-        REFRESH_INTERVAL
-      );
+      const deadline = Date.now() + REFRESH_INTERVAL;
+
+      while (!stopping && Date.now() < deadline) {
+        const req = safeObject(
+          readJson(
+            path.join(
+              DATA_DIR,
+              "real-security-request.json"
+            ),
+            {}
+          )
+        );
+
+        const prior = security[req.mint];
+
+        if (
+          validAddress(req.mint) &&
+          isFresh(req.requestedAt, 60000) &&
+          Date.now() - (prior?.securityAttemptAt ?? 0) >= 10000 &&
+          (
+            prior?.securityStatus !== "analyzed" ||
+            !isFresh(prior?.securityUpdatedAt, 120000)
+          )
+        ) {
+          break;
+        }
+
+        await sleep(250);
+      }
     }
   }
 

@@ -1,9 +1,9 @@
-
+﻿
 "use client";
 
 import { useState, useRef } from "react";
 
-import { signAndExecuteOrder, describeExecutionResult } from "./realTradingExecution";
+import { signJupiterTransaction } from "./realTradingSigner";
 
 type Props = {
   address: string | null;
@@ -31,6 +31,9 @@ type WalletBalance = {
 
 type SellOrder = {
   success: boolean;
+  simulationOnly?: boolean;
+  executionEnabled?: boolean;
+  totalLatencyMs?: number;
   error?: string;
   orderId?: string;
   transaction?: string;
@@ -97,8 +100,24 @@ function calculateAmount(
   holding: Holding,
   percent: number
 ) {
+  if (
+    ![25, 50, 75, 100].includes(percent) ||
+    !/^\d+$/.test(holding.rawAmount)
+  ) {
+    return "0";
+  }
+
+  const balance = BigInt(holding.rawAmount);
+
+  if (
+    balance <= BigInt(0) ||
+    balance > BigInt("18446744073709551615")
+  ) {
+    return "0";
+  }
+
   return (
-    BigInt(holding.rawAmount) *
+    balance *
     BigInt(percent) /
     BigInt(100)
   ).toString();
@@ -307,10 +326,11 @@ export default function RealSellPanel({
     begin();
 
     try {
-      await checkHistory(address);
-
-      const latestBalance =
-        await fetchBalance(address);
+      const [, latestBalance] =
+        await Promise.all([
+          checkHistory(address),
+          fetchBalance(address),
+        ]);
 
       setBalance(latestBalance);
 
@@ -382,6 +402,12 @@ export default function RealSellPanel({
         }
       );
 
+      if (response.status === 429) {
+        throw new Error(
+          "Jupiter istek sinirina ulasildi. Biraz bekleyip yeniden dene."
+        );
+      }
+
       const data =
         await response.json() as SellOrder;
 
@@ -399,6 +425,8 @@ export default function RealSellPanel({
         data.address !== address ||
         data.mint !== selectedMint ||
         data.side !== "sell" ||
+        data.simulationOnly !== true ||
+        data.executionEnabled !== false ||
         data.inAmount !== sellAmount ||
         !data.orderId ||
         !data.transaction ||
@@ -417,8 +445,27 @@ export default function RealSellPanel({
 
       setOrder(data);
 
+      if (getCurrentTime() >= data.expiresAt) {
+        throw new Error("ORDER_EXPIRED");
+      }
+
       setMessage(
-        "Jupiter satış işlemi hazırlandı."
+        "Phantom imzasi bekleniyor..."
+      );
+
+      await signJupiterTransaction(
+        data.transaction,
+        address
+      );
+
+      if (getCurrentTime() >= data.expiresAt) {
+        throw new Error("ORDER_EXPIRED");
+      }
+
+      setSignedOrder(data.orderId);
+
+      setMessage(
+        "Phantom imzalama basarili. Satis blockchain agina gonderilmedi."
       );
 
     } catch (error) {
@@ -433,80 +480,6 @@ export default function RealSellPanel({
     }
   }
 
-  async function signSell() {
-    const prepared = currentOrder;
-
-    if (
-      !address ||
-      !prepared?.transaction ||
-      !prepared.orderId ||
-      !prepared.expiresAt ||
-      disabled ||
-      lock.current ||
-      signedOrder === prepared.orderId
-    ) {
-      return;
-    }
-
-    begin();
-
-    try {
-      if (
-        getCurrentTime() >= prepared.expiresAt
-      ) {
-        throw new Error(
-          "Satış teklifinin süresi doldu. Yeniden hazırla."
-        );
-      }
-
-      await checkHistory(address);
-
-      if (
-        getCurrentTime() >= prepared.expiresAt
-      ) {
-        throw new Error(
-          "Satış teklifinin süresi doldu."
-        );
-      }
-
-      const executionResult = await signAndExecuteOrder({
-        orderId: prepared.orderId,
-        address,
-        transaction: prepared.transaction,
-        expiresAt: prepared.expiresAt,
-      });
-
-      if (!executionResult.blockchainConfirmed) {
-        throw new Error(
-          describeExecutionResult(executionResult)
-        );
-      }
-
-      if (
-        getCurrentTime() >= prepared.expiresAt
-      ) {
-        throw new Error(
-          "Phantom onayı sırasında işlem süresi doldu."
-        );
-      }
-
-      setSignedOrder(prepared.orderId);
-
-      setMessage(
-        "Satış blockchain üzerinde kesinleşti."
-      );
-
-    } catch (error) {
-      setError(
-        error instanceof Error
-          ? error.message
-          : "Phantom imzalama başarısız."
-      );
-
-    } finally {
-      finish();
-    }
-  }
 
   return (
     <div className="mt-5 space-y-4 rounded-xl border border-slate-800 bg-slate-950 p-5">
@@ -696,6 +669,10 @@ export default function RealSellPanel({
 
           </div>
 
+          <p className="text-xs text-amber-400">
+            Sadece imza testi. Gercek satis yapilmaz.
+          </p>
+
           <button
             type="button"
             disabled={
@@ -711,7 +688,7 @@ export default function RealSellPanel({
           >
             {busy
               ? "İşlem kontrol ediliyor..."
-              : "Jupiter Satışını Hazırla"}
+              : "Hizli Sat (Imza Testi)"}
           </button>
 
         </div>
@@ -721,7 +698,7 @@ export default function RealSellPanel({
         <div className="space-y-3 rounded-lg border border-slate-700 bg-slate-900 p-4">
 
           <h3 className="font-semibold text-emerald-400">
-            Jupiter Satış Teklifi
+            Jupiter Satis Teklifi - Test
           </h3>
 
           <div className="flex justify-between text-sm">
@@ -801,21 +778,11 @@ export default function RealSellPanel({
               : "—"}
           </p>
 
-          <button
-            type="button"
-            disabled={
-              busy ||
-              disabled ||
-              signedOrder ===
-                currentOrder.orderId
-            }
-            onClick={() => void signSell()}
-            className="w-full rounded-lg bg-violet-600 py-3 font-semibold text-white hover:bg-violet-500 disabled:opacity-40"
-          >
+          <p className="text-sm text-amber-400">
             {signedOrder === currentOrder.orderId
-              ? "Phantom İmzası Başarılı"
-              : "Phantom ile Satışı Onayla"}
-          </button>
+              ? "Phantom imzasi basarili - ag gonderimi yok"
+              : "Yeni teklif icin Hizli Sat butonunu kullan."}
+          </p>
 
         </div>
       )}
@@ -841,3 +808,4 @@ export default function RealSellPanel({
     </div>
   );
 }
+

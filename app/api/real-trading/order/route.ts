@@ -1,4 +1,7 @@
 
+import { writeFile, rename } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import path from "node:path";
 import { NextResponse } from "next/server";
 
 import {
@@ -6,8 +9,9 @@ import {
   VersionedTransaction,
 } from "@solana/web3.js";
 
-import { waitForJupiterSlot } from "../rate-limit";
+import { waitForJupiterSlot, reportJupiterRateLimit } from "../rate-limit";
 import { checkBuySafety } from "../safety";
+import { waitForBuySafety } from "../security-refresh";
 
 import {
   simulatePreparedTransaction,
@@ -105,27 +109,68 @@ function resolveExpiry(
   const localExpiry =
     observedAt + MAX_ORDER_LIFETIME_MS;
 
-  if (
-    expireAt === undefined ||
-    expireAt === null
-  ) {
+  if (expireAt === undefined || expireAt === null) {
     return localExpiry;
   }
 
-  if (typeof expireAt !== "string") {
+  let jupiterExpiry: number;
+
+  if (
+    typeof expireAt === "number" ||
+    (
+      typeof expireAt === "string" &&
+      /^\d{10}$|^\d{13}$/.test(expireAt)
+    )
+  ) {
+    const value = Number(expireAt);
+
+    if (
+      !Number.isSafeInteger(value) ||
+      value <= 0
+    ) {
+      throw new Error("INVALID_ORDER_EXPIRY");
+    }
+
+    if (value >= 1000000000 && value < 10000000000) {
+      jupiterExpiry = value * 1000;
+    } else if (
+      value >= 1000000000000 &&
+      value < 10000000000000
+    ) {
+      jupiterExpiry = value;
+    } else {
+      throw new Error("INVALID_ORDER_EXPIRY");
+    }
+  } else if (typeof expireAt === "string") {
+    jupiterExpiry = Date.parse(expireAt);
+  } else {
     throw new Error("INVALID_ORDER_EXPIRY");
   }
-
-  const jupiterExpiry = Date.parse(expireAt);
 
   if (!Number.isFinite(jupiterExpiry)) {
     throw new Error("INVALID_ORDER_EXPIRY");
   }
 
-  return Math.min(
-    localExpiry,
-    jupiterExpiry
-  );
+  if (jupiterExpiry <= observedAt) {
+    throw new Error("ORDER_EXPIRED");
+  }
+
+  return Math.min(localExpiry, jupiterExpiry);
+}
+
+async function fetchJupiterOrder(
+  input: Parameters<typeof fetch>[0],
+  init?: Parameters<typeof fetch>[1]
+) {
+  const response = await fetch(input, init);
+
+  if (response.status === 429) {
+    reportJupiterRateLimit(
+      response.headers.get("retry-after")
+    );
+  }
+
+  return response;
 }
 
 export async function POST(request: Request) {
@@ -210,16 +255,27 @@ export async function POST(request: Request) {
 
     const safety =
       side === "buy"
-        ? await checkBuySafety(mint)
+        ? await waitForBuySafety(mint, request.signal)
         : null;
 
     if (
       side === "buy" &&
       safety?.passed !== true
     ) {
+      let refreshRequested = false;
+      if (safety?.reasons.includes("SECURITY_DATA_UNAVAILABLE")) {
+        const target = path.join(process.cwd(), "data", "real-security-request.json");
+        const temp = target + "." + randomUUID() + ".tmp";
+        try {
+          await writeFile(temp, JSON.stringify({ mint, requestedAt: Date.now() }), { flag: "wx" });
+          await rename(temp, target);
+          refreshRequested = true;
+        } catch { /* Fail closed if the request cannot be queued. */ }
+      }
       return respond({
         success: false,
-        error: "BUY_SAFETY_CHECK_FAILED",
+        error: refreshRequested ? "SECURITY_REFRESH_REQUESTED" : "BUY_SAFETY_CHECK_FAILED",
+        refreshRequested,
 
         address,
         mint,
@@ -280,7 +336,7 @@ export async function POST(request: Request) {
     // JUPITER ORDER
     // ========================================
 
-    const response = await fetch(
+    const response = await fetchJupiterOrder(
       `${JUPITER}?${params.toString()}`,
       {
         method: "GET",
@@ -507,7 +563,7 @@ export async function POST(request: Request) {
 
       const reverseStartedAt = Date.now();
 
-      const reverseResponse = await fetch(
+      const reverseResponse = await fetchJupiterOrder(
         `${JUPITER}?${reverseParams.toString()}`,
         {
           method: "GET",
@@ -655,7 +711,7 @@ export async function POST(request: Request) {
 
     const finalSafety =
       side === "buy"
-        ? await checkBuySafety(mint)
+        ? await checkBuySafety(mint, "simulation")
         : null;
 
     if (
@@ -693,8 +749,12 @@ export async function POST(request: Request) {
     const uniqueWarnings =
       [...new Set(warnings)];
 
+    const advisoryQuoteWarnings = new Set([
+      "PRICE_IMPACT_TOO_HIGH", "SELL_IMPACT_UNSAFE",
+      "ROUND_TRIP_LOSS_TOO_HIGH",
+    ]);
     const quoteChecksPassed =
-      uniqueWarnings.length === 0;
+      uniqueWarnings.every(w => advisoryQuoteWarnings.has(w));
 
     // High price impact is a warning for sales.
     // It must not prevent the user from exiting.
@@ -774,7 +834,8 @@ export async function POST(request: Request) {
     if (!simulation.passed) {
       return respond({
         success: false,
-        error: "TRANSACTION_SIMULATION_FAILED",
+        error: simulation.reasons.join(" | ") ||
+          "TRANSACTION_SIMULATION_FAILED",
         simulation,
         transactionReady: false,
         executionEnabled: false,
@@ -865,6 +926,7 @@ export async function POST(request: Request) {
         storedOrder.expiresAt,
 
       transactionReady: true,
+      simulationOnly: true,
       preparationPassed: true,
       transaction: storedOrder.transaction,
 

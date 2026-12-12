@@ -1,5 +1,5 @@
-import { NextResponse } from "next/server";
-import { waitForJupiterSlot } from "../rate-limit";
+﻿import { NextResponse } from "next/server";
+import { waitForJupiterSlot, reportJupiterRateLimit } from "../rate-limit";
 
 const SOL =
   "So11111111111111111111111111111111111111112";
@@ -71,6 +71,12 @@ export async function POST(request: Request) {
     );
 
     if (!response.ok) {
+      if (response.status === 429) {
+        reportJupiterRateLimit(
+          response.headers.get("retry-after")
+        );
+      }
+
       return respond({
         success: false,
         error: "JUPITER_HTTP_" + response.status,
@@ -80,6 +86,7 @@ export async function POST(request: Request) {
     const data = await response.json();
 
     const prices: Record<string, number> = {};
+    const blockIds: Record<string, number> = {};
 
     for (const mint of mints) {
       const price = data[mint]?.usdPrice;
@@ -90,12 +97,17 @@ export async function POST(request: Request) {
         price > 0
       ) {
         prices[mint] = price;
+        const blockId = data[mint]?.blockId;
+        if (typeof blockId === "number") {
+          blockIds[mint] = blockId;
+        }
       }
     }
 
     return respond({
       success: true,
       prices,
+      blockIds,
       observedAt: Date.now(),
       source: "jupiter_price_v3",
       executionPrice: false,
@@ -107,3 +119,4 @@ export async function POST(request: Request) {
     }, 502);
   }
 }
+

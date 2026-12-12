@@ -75,7 +75,8 @@ function fresh(
 }
 
 export async function checkBuySafety(
-  mint: string
+  mint: string,
+  mode: "strict" | "simulation" = "strict"
 ) {
   const startedAt = Date.now();
 
@@ -286,10 +287,37 @@ export async function checkBuySafety(
     reasons.push("LIQUIDITY_UNAVAILABLE");
   }
 
+  // Simulation policy does not authorize live execution.
+  if (mode === "simulation") {
+    const advisory = new Set([
+      "TOKEN_RISK_UNSAFE", "HOLDER_CONCENTRATION_UNSAFE",
+      "CREATOR_BALANCE_UNSAFE", "HOLDER_SNAPSHOT_UNSAFE",
+      "OPPORTUNITY_DATA_STALE", "OPPORTUNITY_BLOCKED_OR_UNKNOWN",
+      "SECURITY_REVIEW_REQUIRED", "SECURITY_ANALYSIS_UNSAFE",
+      "REAL_SOL_RESERVE_TOO_LOW", "LIQUIDITY_UNAVAILABLE",
+    ]);
+    // The aggregate core flag includes creator balance. Keep the
+    // actual mint initialization, authority and extension checks hard.
+    if (security.tokenInitialized === true &&
+        security.tokenExtensionsKnown === true) {
+      advisory.add("TOKEN_CHECKS_UNKNOWN");
+    }
+    for (let i = reasons.length - 1; i >= 0; i--) {
+      if (advisory.has(reasons[i])) {
+        warnings.push(reasons[i]);
+        reasons.splice(i, 1);
+      }
+    }
+    if (security.tokenProgram === "Token-2022" &&
+        security.tokenProgramAddress !== "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb") {
+      reasons.push("TOKEN_PROGRAM_UNKNOWN");
+    }
+  }
   warnings.push("SELLABILITY_NOT_GUARANTEED");
 
   return {
     mint,
+    mode,
 
     passed: reasons.length === 0,
 

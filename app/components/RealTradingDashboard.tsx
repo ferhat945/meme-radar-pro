@@ -49,10 +49,10 @@ type RoundTrip = {
 };
 
 const PANEL =
-  "rounded-xl border border-slate-800 bg-slate-950 p-5";
+  "rounded-xl border border-slate-800 bg-slate-950 p-3";
 
 const INPUT =
-  "w-full rounded-lg border border-slate-700 bg-slate-900 px-4 py-3 text-white outline-none focus:border-cyan-500";
+  "w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-white outline-none focus:border-cyan-500";
 
 function priceText(value?: number | null) {
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
@@ -97,12 +97,23 @@ function Stat({
   return (
     <div className={PANEL}>
       <p className="text-xs text-slate-500">{label}</p>
-      <p className="mt-3 text-2xl font-bold text-white">
+      <p className="mt-1 text-lg font-bold text-white">
         {value}
       </p>
     </div>
   );
 }
+
+const COMPACT_WARNINGS: Record<string, string> = {
+  "PRICE_IMPACT_TOO_HIGH": "Alış fiyat etkisi yüksek",
+  "BUY_IMPACT_TOO_HIGH": "Alış fiyat etkisi yüksek",
+  "SELL_IMPACT_TOO_HIGH": "Satış fiyat etkisi yüksek",
+  "SELL_IMPACT_UNSAFE": "Satış fiyat etkisi yüksek",
+  "ROUND_TRIP_LOSS_TOO_HIGH": "Al-sat kaybı yüksek",
+  "HOLDER_ANALYSIS_PARTIAL": "Cüzdan analizi kısmi",
+  "POOL_EXCLUSION_INCOMPLETE": "Havuz ayrımı eksik",
+  "SELLABILITY_NOT_GUARANTEED": "Satış garantisi yok"
+};
 
 export default function RealTradingDashboard() {
   const [address, setAddress] = useState<string | null>(null);
@@ -110,7 +121,7 @@ export default function RealTradingDashboard() {
   const [marketError, setMarketError] = useState("");
   const [query, setQuery] = useState("");
   const [selectedMint, setSelectedMint] = useState("");
-  const [amount, setAmount] = useState("0.5");
+  const [amount, setAmount] = useState("0.01");
   const [quote, setQuote] = useState<RoundTrip | null>(null);
   const [quoteError, setQuoteError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -151,7 +162,7 @@ export default function RealTradingDashboard() {
 
   const pricesFresh =
     priceObservedAt > 0 &&
-    now - priceObservedAt <= 12000;
+    now - priceObservedAt <= 5000;
 
   const solPrice = pricesFresh
     ? jupiterPrices[SOL_MINT]
@@ -321,9 +332,14 @@ export default function RealTradingDashboard() {
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
 
+    let failureCount = 0;
+
     async function loadPrices() {
+      let nextDelay = 1200;
+
       try {
         if (
+          document.visibilityState !== "visible" ||
           quoteLock.current ||
           priceMintsRef.current.length === 0
         ) return;
@@ -343,6 +359,20 @@ export default function RealTradingDashboard() {
           }
         );
 
+        if (response.status === 429) {
+          failureCount++;
+
+          nextDelay = Math.min(
+            30000,
+            3000 * Math.pow(
+              2,
+              Math.min(failureCount - 1, 4)
+            )
+          );
+
+          return;
+        }
+
         const data = await response.json();
 
         if (
@@ -351,14 +381,28 @@ export default function RealTradingDashboard() {
           data.success === true &&
           data.prices
         ) {
+          failureCount = 0;
+
           setJupiterPrices(data.prices);
           setPriceObservedAt(data.observedAt);
+          setNow(Date.now());
+        } else {
+          failureCount++;
+          nextDelay = Math.min(
+            30000,
+            2000 * failureCount
+          );
         }
       } catch {
-        // Do not replace missing prices with zero.
+        failureCount++;
+
+        nextDelay = Math.min(
+          30000,
+          2000 * failureCount
+        );
       } finally {
         if (active) {
-          timer = setTimeout(loadPrices, 4000);
+          timer = setTimeout(loadPrices, nextDelay);
         }
       }
     }
@@ -380,6 +424,15 @@ export default function RealTradingDashboard() {
 
   function selectToken(mint: string) {
     setSelectedMint(mint);
+
+    void fetch("/api/real-trading/security-refresh", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({ mint }),
+      cache: "no-store"
+    }).catch(() => {});
     setQuote(null);
     setQuoteError("");
   }
@@ -454,25 +507,16 @@ export default function RealTradingDashboard() {
     }
   }, [amount, selectedMint, stale]);
 
-  useEffect(() => {
-    if (!selectedMint || stale) return;
-
-    const timer = setTimeout(() => {
-      void checkQuote();
-    }, 350);
-
-    return () => clearTimeout(timer);
-  }, [selectedMint, amount, stale, checkQuote]);
 
   return (
-    <div className="space-y-5 text-slate-100">
+    <div className="space-y-2 text-slate-100">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold">
+          <h1 className="text-xl font-bold">
             Gerçek İşlemler
           </h1>
           <p className="mt-1 text-sm text-slate-400">
-            Meme Radar Pro V2.1.9 · Jupiter + Phantom
+            Meme Radar Pro V3.4.7 | Jupiter + Phantom
           </p>
         </div>
 
@@ -500,13 +544,13 @@ export default function RealTradingDashboard() {
               : "—"
           }
         />
-        <Stat label="Net Kâr / Zarar" value="—" />
+        <Stat label="Net Kar / Zarar" value="—" />
         <Stat label="Cüzdan Durumu" value={address ? "Bağlı" : "Bağlı değil"} />
       </div>
 
-      <div className="grid gap-5 xl:grid-cols-2">
+      <div className="grid gap-3 xl:grid-cols-2">
         <div className={PANEL}>
-          <div className="mb-4 flex items-center justify-between">
+          <div className="mb-2 flex items-center justify-between">
             <h2 className="font-semibold">Token Seç</h2>
 
             <span className={`text-xs ${stale ? "text-amber-400" : "text-emerald-400"}`}>
@@ -514,8 +558,8 @@ export default function RealTradingDashboard() {
             </span>
           </div>
 
-          <div className="relative mb-4">
-            <Search className="absolute left-3 top-3.5 h-4 w-4 text-slate-500" />
+          <div className="relative mb-2">
+            <Search className="absolute left-3 top-2 h-4 w-4 text-slate-500" />
 
             <input
               className={`${INPUT} pl-10`}
@@ -529,10 +573,10 @@ export default function RealTradingDashboard() {
             <table className="w-full text-left text-sm">
               <thead className="sticky top-0 bg-slate-950 text-xs text-slate-500">
                 <tr>
-                  <th className="p-3">TOKEN</th>
-                  <th className="p-3">FİYAT</th>
-                  <th className="p-3">FIRSAT</th>
-                  <th className="p-3">İŞLEM</th>
+                  <th className="p-2">TOKEN</th>
+                  <th className="p-2">FİYAT</th>
+                  <th className="p-2">FIRSAT</th>
+                  <th className="p-2">ISLEM</th>
                 </tr>
               </thead>
 
@@ -546,7 +590,7 @@ export default function RealTradingDashboard() {
                         : "hover:bg-slate-900"
                     }`}
                   >
-                    <td className="p-3">
+                    <td className="p-2">
                       <p className="font-medium">
                         {token.symbol || token.name || "Token"}
                       </p>
@@ -556,22 +600,33 @@ export default function RealTradingDashboard() {
                       </p>
                     </td>
 
-                    <td className="p-3 text-slate-300">
-                      {pricesFresh
-                        ? priceText(jupiterPrices[token.mint])
-                        : "—"}
+                    <td className="p-2 text-slate-300">
+                      {priceText(jupiterPrices[token.mint])}
+                      {priceObservedAt > 0 &&
+                        jupiterPrices[token.mint] !== undefined && (
+                          <div className={`text-[10px] leading-tight ${
+                            now - priceObservedAt <= 2000
+                              ? "text-emerald-400"
+                              : now - priceObservedAt <= 5000
+                                ? "text-amber-400"
+                                : "text-red-400"
+                          }`}>
+                            {now - priceObservedAt > 5000 ? "Eski fiyat - " : ""}
+                            {Math.max(0, now - priceObservedAt)} ms
+                          </div>
+                      )}
                     </td>
 
-                    <td className="p-3 font-semibold text-cyan-400">
+                    <td className="p-2 font-semibold text-cyan-400">
                       {stale ? "—" : scoreText(token.opportunityScore)}
                     </td>
 
-                    <td className="p-3">
+                    <td className="p-2">
                       <button
                         type="button"
                         disabled={busy || preparingOrder}
                         onClick={() => selectToken(token.mint)}
-                        className="rounded-lg border border-slate-700 px-3 py-2 hover:bg-slate-800 disabled:opacity-50"
+                        className="rounded-lg border border-slate-700 px-2 py-1 hover:bg-slate-800 disabled:opacity-50"
                       >
                         Seç
                       </button>
@@ -590,7 +645,7 @@ export default function RealTradingDashboard() {
             </table>
           </div>
 
-          <p className="mt-3 text-xs text-slate-500">
+          <p className="mt-2 text-xs text-slate-500">
             Liste fiyatı Jupiter Price V3 referansıdır. İlk 49 token sorgulanır.
             Fırsat puanları mevcut motorumuzdan gelir.
           </p>
@@ -599,20 +654,20 @@ export default function RealTradingDashboard() {
         <div className={PANEL}>
           <h2 className="font-semibold">Gerçek Alım</h2>
 
-          <div className="mt-4 rounded-lg border border-slate-800 bg-slate-900 p-4">
+          <div className="mt-2 rounded-lg border border-slate-800 bg-slate-900 p-2">
             <p className="text-xs text-slate-500">Seçili token</p>
             <p className="mt-2 font-bold">
               {selected?.symbol || selected?.name || "Token seçilmedi"}
             </p>
 
             {selectedMint && (
-              <p className="mt-2 break-all font-mono text-xs text-slate-500">
+              <p className="mt-0.5 break-all font-mono text-xs text-slate-500">
                 {selectedMint}
               </p>
             )}
           </div>
 
-          <label className="mt-5 block text-sm text-slate-400">
+          <label className="mt-2 block text-sm text-slate-400">
             Alım tutarı (SOL)
           </label>
 
@@ -624,76 +679,87 @@ export default function RealTradingDashboard() {
             onChange={(event) => changeAmount(event.target.value)}
           />
 
-          <div className="mt-3 grid grid-cols-4 gap-2">
-            {["0.1", "0.25", "0.5", "1"].map((value) => (
+          <div className="mt-2 grid grid-cols-4 gap-2">
+            {["0.01", "0.025", "0.05", "0.1"].map((value) => (
               <button
                 key={value}
                 type="button"
                 disabled={busy || preparingOrder}
                 onClick={() => changeAmount(value)}
-                className="rounded-lg border border-slate-700 py-2 text-sm hover:bg-slate-800 disabled:opacity-50"
+                className="rounded-lg border border-slate-700 py-1 text-xs hover:bg-slate-800 disabled:opacity-50"
               >
                 {value} SOL
               </button>
             ))}
           </div>
 
+          <RealOrderPanel
+            address={address}
+            mint={selectedMint}
+            amount={amount}
+            stale={stale}
+            disabled={busy || preparingOrder}
+            balanceSol={balanceSol}
+            onBusyChange={handleOrderBusy}
+          />
+
+          <details className="mt-2 rounded-lg border border-slate-800 p-2"><summary className="cursor-pointer text-sm">İsteğe bağlı ön teklif kontrolü</summary>
           <button
             type="button"
             disabled={busy || preparingOrder || !selectedMint || stale}
             onClick={checkQuote}
-            className="mt-5 flex w-full items-center justify-center gap-2 rounded-lg bg-cyan-600 py-3 font-semibold text-white hover:bg-cyan-500 disabled:opacity-40"
+            className="mt-2 flex w-full items-center justify-center gap-2 rounded-lg bg-cyan-600 py-1.5 text-sm font-semibold text-white hover:bg-cyan-500 disabled:opacity-40"
           >
             <RefreshCw className={`h-4 w-4 ${busy ? "animate-spin" : ""}`} />
             {busy ? "Jupiter kontrol ediliyor..." : "Alış ve Satış Teklifini Kontrol Et"}
           </button>
 
           {quoteError && (
-            <div className="mt-4 rounded-lg bg-red-500/10 p-3 text-sm text-red-400">
+            <div className="mt-2 rounded-lg bg-red-500/10 p-3 text-sm text-red-400">
               {quoteError}
             </div>
           )}
 
           {quote && (
-            <div className="mt-4 space-y-3 rounded-lg border border-slate-800 bg-slate-900 p-4">
-              <div className="flex items-center justify-between">
-                <span className="text-sm text-slate-400">Alış tutarı</span>
+            <div className="mt-2 grid grid-cols-1 gap-x-4 gap-y-1 sm:grid-cols-2 rounded-lg border border-slate-800 bg-slate-900 p-2">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-xs text-slate-400">Alış tutarı</span>
                 <span>{quote.inputSol.toFixed(6)} SOL</span>
               </div>
 
-              <div className="flex items-center justify-between">
-                <span className="text-sm text-slate-400">Geri satış teklifi</span>
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-xs text-slate-400">Geri satış teklifi</span>
                 <span>{quote.estimatedReturnSol.toFixed(6)} SOL</span>
               </div>
 
-              <div className="flex items-center justify-between">
-                <span className="text-sm text-slate-400">Al-sat kaybı</span>
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-xs text-slate-400">Al-sat kaybı</span>
                 <span className="text-amber-400">
                   %{quote.roundTripLossPercent.toFixed(2)}
                 </span>
               </div>
 
-              <div className="flex items-center justify-between">
-                <span className="text-sm text-slate-400">Alış fiyat etkisi</span>
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-xs text-slate-400">Alış fiyat etkisi</span>
                 <span>%{quote.buyQuote.impactPercent?.toFixed(2) ?? "—"}</span>
               </div>
 
-              <div className="flex items-center justify-between">
-                <span className="text-sm text-slate-400">Satış fiyat etkisi</span>
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-xs text-slate-400">Satış fiyat etkisi</span>
                 <span>%{quote.sellQuote.impactPercent?.toFixed(2) ?? "—"}</span>
               </div>
 
-              <div className="flex items-center justify-between">
-                <span className="text-sm text-slate-400">Kontrol süresi</span>
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-xs text-slate-400">Kontrol süresi</span>
                 <span>{quote.totalLatencyMs} ms</span>
               </div>
 
-              <div className="flex items-center justify-between">
-                <span className="text-sm text-slate-400">Teklif yaşı</span>
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-xs text-slate-400">Teklif yaşı</span>
                 <span>{((quoteAge ?? 0) / 1000).toFixed(1)} sn</span>
               </div>
 
-              <div className={`flex items-center gap-2 rounded-lg p-3 text-sm ${
+              <div className={`col-span-full flex items-center gap-2 rounded-lg p-1.5 text-xs ${
                 quote.quoteChecksPassed && quoteFresh
                   ? "bg-emerald-500/10 text-emerald-400"
                   : "bg-amber-500/10 text-amber-400"
@@ -708,60 +774,53 @@ export default function RealTradingDashboard() {
               </div>
 
               {quote.warnings.map((warning) => (
-                <p key={warning} className="text-xs text-red-400">
-                  {warning}
+                <p key={COMPACT_WARNINGS[warning] ?? warning} className="break-all text-xs text-red-400">
+                  {COMPACT_WARNINGS[warning] ?? warning}
                 </p>
               ))}
 
-              <p className="text-xs text-slate-500">
+              <p className="col-span-full text-xs text-slate-500">
                 Ağ maliyetleri ve token güvenliği henüz
                 tam doğrulanmadı. Satış garantisi değildir.
               </p>
             </div>
           )}
 
-          <RealOrderPanel
-            address={address}
-            mint={selectedMint}
-            amount={amount}
-            stale={stale}
-            disabled={busy}
-            onBusyChange={handleOrderBusy}
-          />
-
-          <RealSellPanel
+          </details>
+          <details className="mt-2 rounded-lg border border-slate-800 p-2"><summary className="cursor-pointer text-sm font-semibold">Gerçek Satış</summary><RealSellPanel
             address={address}
             disabled={busy || preparingOrder}
             onBusyChange={handleOrderBusy}
-          />
+          /></details>
 
-<RealRecoveryPanel
+<details className="mt-2 rounded-lg border border-slate-800 p-2"><summary className="cursor-pointer text-sm font-semibold">İşlem Kurtarma</summary><RealRecoveryPanel
   address={address}
   disabled={busy || preparingOrder}
   onBusyChange={handleOrderBusy}
-/>
+/></details>
 
-<RealPnlPanel
+<details className="mt-2 rounded-lg border border-slate-800 p-2"><summary className="cursor-pointer text-sm font-semibold">Kar / Zarar</summary><RealPnlPanel
   address={address}
   disabled={busy || preparingOrder}
   onBusyChange={handleOrderBusy}
-/>
+/></details>
         </div>
       </div>
 
       <div className={PANEL}>
         <h2 className="font-semibold">Açık Pozisyonlar</h2>
-        <p className="mt-5 text-sm text-slate-500">
+        <p className="mt-2 text-sm text-slate-500">
           Gerçek cüzdan pozisyonları henüz bağlanmadı.
         </p>
       </div>
 
       <div className={PANEL}>
         <h2 className="font-semibold">Gerçek İşlem Geçmişi</h2>
-        <p className="mt-5 text-sm text-slate-500">
+        <p className="mt-2 text-sm text-slate-500">
           Blockchain işlem doğrulaması henüz etkin değil.
         </p>
       </div>
     </div>
   );
 }
+

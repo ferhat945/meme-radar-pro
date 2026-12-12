@@ -198,17 +198,26 @@ export function verifyEconomics(
         );
       }
 
-      // Muhafazakar kontrol:
-      // Minimum cikti net SOL olarak
-      // karsilanmalidir.
+      // Fee-adjusted wallet delta is an estimate,
+      // not independently verified swap output.
 
-      if (
-        solDelta < minimumOut
-      ) {
+      const estimatedGrossOutput =
+        solDelta + fee;
+
+      if (fee >= minimumOut) {
         reasons.push(
-          "NET_SOL_BELOW_MINIMUM"
+          "SELL_FEE_EXCEEDS_MINIMUM_OUTPUT"
         );
       }
+
+      if (estimatedGrossOutput < minimumOut) {
+        reasons.push(
+          "ESTIMATED_GROSS_SOL_BELOW_MINIMUM"
+        );
+      }
+
+      extraCost = fee;
+
     }
 
     if (
@@ -232,6 +241,15 @@ export function verifyEconomics(
 
     reasons: [...new Set(reasons)],
 
+    minimumOutAmount:
+      input.minimumOutAmount,
+
+    feeLamports:
+      input.feeLamports,
+
+    inputAmount:
+      input.inAmount,
+
     solDeltaLamports:
       solDelta.toString(),
 
@@ -247,6 +265,17 @@ export function verifyEconomics(
     minimumSolReserveLamports:
       MIN_SOL_RESERVE.toString(),
 
+    estimatedGrossSolLamports:
+      input.side === "sell"
+        ? (solDelta + BigInt(
+            /^\d{1,20}$/.test(input.feeLamports)
+              ? input.feeLamports
+              : "0"
+          )).toString()
+        : null,
+
+    grossSwapOutputVerified: false,
+
     economicLimitsPassed:
       reasons.length === 0,
 
@@ -256,6 +285,6 @@ export function verifyEconomics(
 
     realTradeExecuted: false,
 
-    version: "3.0.1",
+    version: "3.0.2",
   };
 }

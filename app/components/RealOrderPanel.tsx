@@ -8,13 +8,14 @@ import {
   useCallback,
 } from "react";
 
-import { signAndExecuteOrder, describeExecutionResult } from "./realTradingExecution";
+import { signJupiterTransaction } from "./realTradingSigner";
 
 type Props = {
   address: string | null;
   mint: string;
   amount: string;
   stale: boolean;
+  balanceSol: number | null;
   disabled: boolean;
   onBusyChange: (busy: boolean) => void;
 };
@@ -35,6 +36,12 @@ type Order = {
 
 type Preparation = {
   success: boolean;
+  simulationOnly?: boolean;
+  executionEnabled?: boolean;
+  address?: string;
+  mint?: string;
+  side?: string;
+  inAmount?: string;
   error?: string;
   orderId?: string;
   transaction?: string;
@@ -124,11 +131,23 @@ const STATUS: Record<string, string> = {
   expired: "Süresi doldu",
 };
 
+const COMPACT_WARNINGS: Record<string, string> = {
+  "PRICE_IMPACT_TOO_HIGH": "Alış fiyat etkisi yüksek",
+  "BUY_IMPACT_TOO_HIGH": "Alış fiyat etkisi yüksek",
+  "SELL_IMPACT_TOO_HIGH": "Satış fiyat etkisi yüksek",
+  "SELL_IMPACT_UNSAFE": "Satış fiyat etkisi yüksek",
+  "ROUND_TRIP_LOSS_TOO_HIGH": "Al-sat kaybı yüksek",
+  "HOLDER_ANALYSIS_PARTIAL": "Cüzdan analizi kısmi",
+  "POOL_EXCLUSION_INCOMPLETE": "Havuz ayrımı eksik",
+  "SELLABILITY_NOT_GUARANTEED": "Satış garantisi yok"
+};
+
 export default function RealOrderPanel({
   address,
   mint,
   amount,
   stale,
+  balanceSol,
   disabled,
   onBusyChange,
 }: Props) {
@@ -245,6 +264,11 @@ export default function RealOrderPanel({
       return;
     }
 
+    if (balanceSol === null || Number(amount) + 0.005 > balanceSol) {
+      setError("Bakiye yetersiz veya güncel değil. En az 0.005 SOL rezerv bırak.");
+      return;
+    }
+
     if (
       !currentHistory ||
       !currentHistory.historyComplete ||
@@ -297,98 +321,48 @@ export default function RealOrderPanel({
       setResult(data);
       setNow(Date.now());
 
+      if (!response.ok || data.success !== true) {
+        throw new Error(data.error ?? "İşlem hazırlanamadı.");
+      }
+      if (data.simulationOnly !== true || data.executionEnabled !== false ||
+          data.address !== address || data.mint !== mint || data.side !== "buy" ||
+          data.inAmount !== rawAmount || !data.orderId || !data.transaction ||
+          !data.expiresAt || data.expiresAt <= Date.now() ||
+          data.preparationPassed !== true || data.simulation?.passed !== true ||
+          data.safety?.passed !== true || !data.reverseQuote) {
+        throw new Error("İşlem doğrulanamadı veya süresi doldu.");
+      }
+      const loss = data.reverseQuote.roundTripLossPercent;
+
+      if (!Number.isFinite(loss)) {
+        throw new Error("Kayip orani dogrulanamadi.");
+      }
+
+      // Signature-only test. No transaction broadcast.
       if (
-        !response.ok ||
-        data.success !== true
+        data.simulationOnly !== true ||
+        data.executionEnabled !== false
       ) {
-        setError(
-          data.error ??
-          "İşlem hazırlanamadı."
-        );
+        throw new Error("TEST_MODE_REQUIRED");
       }
 
-    } catch {
-      setError(
-        "İşlem hazırlama bağlantısı başarısız."
-      );
-
-    } finally {
-      await loadHistory();
-
-      lock.current = false;
-
-      setBusy(false);
-      onBusyChange(false);
-    }
-  }
-
-  async function signPreparedOrder() {
-    const prepared = currentResult;
-
-    if (
-      lock.current ||
-      disabled ||
-      stale ||
-      !address ||
-      !prepared?.success ||
-      !prepared.orderId ||
-      !prepared.transaction ||
-      !prepared.expiresAt ||
-      prepared.expiresAt <= Date.now() ||
-      prepared.preparationPassed !== true ||
-      prepared.simulation?.passed !== true ||
-      prepared.safety?.passed !== true ||
-      !currentHistory?.historyComplete ||
-      currentHistory.unresolvedCount > 0 ||
-      historyError ||
-      signedOrder === prepared.orderId
-    ) {
-      return;
-    }
-
-    lock.current = true;
-
-    setSigning(true);
-    setBusy(true);
-    onBusyChange(true);
-
-    setError("");
-
-    try {
-      const executionResult = await signAndExecuteOrder({
-        orderId: prepared.orderId,
-        address,
-        transaction: prepared.transaction,
-        expiresAt: prepared.expiresAt,
-      });
-
-      if (!executionResult.blockchainConfirmed) {
-        throw new Error(
-          describeExecutionResult(executionResult)
-        );
-      }
-
-      if (
-        Date.now() >= prepared.expiresAt
-      ) {
-        throw new Error("ORDER_EXPIRED");
-      }
-
-      setSignedOrder(prepared.orderId);
-
+      if (Date.now() >= data.expiresAt) throw new Error("ORDER_EXPIRED");
+      setSigning(true);
+      await signJupiterTransaction(data.transaction, address);
+      if (Date.now() >= data.expiresAt) throw new Error("ORDER_EXPIRED");
+      setSignedOrder(data.orderId);
     } catch (error) {
-      setError(
-        error instanceof Error
-          ? error.message
-          : "Phantom imzalama başarısız."
-      );
-
+      setError(error instanceof Error ? error.message : "İşlem başarısız.");
     } finally {
-      lock.current = false;
-
       setSigning(false);
-      setBusy(false);
       onBusyChange(false);
+
+      try {
+        await loadHistory();
+      } finally {
+        lock.current = false;
+        setBusy(false);
+      }
     }
   }
 
@@ -403,16 +377,32 @@ export default function RealOrderPanel({
         )
       : 0;
 
-  const reasons = [
+  const allWarnings = [
     ...new Set([
       ...(currentResult?.warnings ?? []),
+      ...(currentResult?.safety?.warnings ?? []),
+      ...(currentResult?.simulation?.warnings ?? []),
+    ]),
+  ];
+
+  const hasRisk =
+    allWarnings.length > 0 ||
+    (currentResult?.reverseQuote?.roundTripLossPercent ?? 0) > 3;
+
+  const reasons = [
+    ...new Set([
       ...(currentResult?.safety?.reasons ?? []),
       ...(currentResult?.simulation?.reasons ?? []),
     ]),
   ];
 
   return (
-    <div className="mt-5 space-y-4">
+    <div className="mt-2 space-y-2">
+
+      <p className="text-xs text-amber-400">
+        Sadece imza testi. Riskli teklifler de test edilebilir.
+        Ag gonderimi yapilmaz.
+      </p>
 
       <button
         type="button"
@@ -428,11 +418,11 @@ export default function RealOrderPanel({
           currentHistory.unresolvedCount > 0
         }
         onClick={() => void prepare()}
-        className="w-full rounded-lg bg-emerald-600 py-3 font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"
+        className="w-full rounded-lg bg-emerald-600 py-1.5 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"
       >
-        {busy
-          ? "İşlem doğrulanıyor..."
-          : "Gerçek Alımı Hazırla"}
+        {signing ? "Phantom onayı bekleniyor..." : busy
+          ? "Teklif ve simülasyon kontrol ediliyor..."
+          : "Hızlı Al (İmza Testi)"}
       </button>
 
       {!address && (
@@ -442,40 +432,45 @@ export default function RealOrderPanel({
       )}
 
       {error && (
-        <div className="rounded-lg bg-red-500/10 p-3 text-sm text-red-400">
+        <div className="rounded-lg bg-red-500/10 p-2 text-xs text-red-400">
           {error}
         </div>
       )}
 
       {currentResult && (
-        <div className="space-y-3 rounded-lg border border-slate-700 bg-slate-900 p-4">
+        <div className="grid grid-cols-1 gap-x-4 gap-y-1 sm:grid-cols-2 rounded-lg border border-slate-700 bg-slate-900 p-2">
 
           <p
             className={
               currentResult.success &&
-              remaining > 0
-                ? "font-semibold text-emerald-400"
-                : "font-semibold text-amber-400"
+              remaining > 0 &&
+              !hasRisk
+                ? "col-span-full text-sm font-semibold text-emerald-400"
+                : "col-span-full text-sm font-semibold text-amber-400"
             }
           >
             {currentResult.success
               ? remaining > 0
-                ? "İşlem hazırlama başarılı"
+                ? hasRisk
+                  ? "Riskli teklif - sadece imza testi"
+                  : "Islem hazirlama basarili"
                 : "Hazırlanan işlemin süresi doldu"
               : "İşlem hazırlama başarısız"}
           </p>
 
-          <div className="flex justify-between text-sm">
+          <div className="flex justify-between gap-2 text-xs">
             <span>Güvenlik kontrolü</span>
 
             <span>
               {currentResult.safety?.passed
-                ? "Başarılı"
-                : "Doğrulanmadı"}
+                ? hasRisk
+                  ? "Riskli - test izni"
+                  : "Test kontrolu gecti"
+                : "Dogrulanmadi"}
             </span>
           </div>
 
-          <div className="flex justify-between text-sm">
+          <div className="flex justify-between gap-2 text-xs">
             <span>Blockchain simülasyonu</span>
 
             <span>
@@ -485,7 +480,7 @@ export default function RealOrderPanel({
             </span>
           </div>
 
-          <div className="flex justify-between text-sm">
+          <div className="flex justify-between gap-2 text-xs">
             <span>Tahmini ağ ücreti</span>
 
             <span>
@@ -495,7 +490,7 @@ export default function RealOrderPanel({
             </span>
           </div>
 
-          <div className="flex justify-between text-sm">
+          <div className="flex justify-between gap-2 text-xs">
             <span>Minimum geri satış teklifi</span>
 
             <span>
@@ -505,7 +500,7 @@ export default function RealOrderPanel({
             </span>
           </div>
 
-          <div className="flex justify-between text-sm">
+          <div className="flex justify-between gap-2 text-xs">
             <span>Al-sat kaybı</span>
 
             <span className="text-amber-400">
@@ -518,7 +513,7 @@ export default function RealOrderPanel({
             </span>
           </div>
 
-          <div className="flex justify-between text-sm">
+          <div className="flex justify-between gap-2 text-xs">
             <span>Hazırlama süresi</span>
 
             <span>
@@ -526,12 +521,15 @@ export default function RealOrderPanel({
             </span>
           </div>
 
-          <div className="flex justify-between text-sm">
+          <div className="flex justify-between gap-2 text-xs">
             <span>Kalan süre</span>
 
             <span>{remaining} sn</span>
           </div>
 
+          {allWarnings.map((warning) => (
+            <p key={COMPACT_WARNINGS[warning] ?? warning} className="break-all text-xs text-amber-400">Risk: {COMPACT_WARNINGS[warning] ?? warning}</p>
+          ))}
           {reasons.map((reason) => (
             <p
               key={reason}
@@ -544,38 +542,9 @@ export default function RealOrderPanel({
         </div>
       )}
 
-      {currentResult?.success &&
-        currentResult.transaction &&
-        remaining > 0 && (
-          <button
-            type="button"
-            disabled={
-              busy ||
-              disabled ||
-              stale ||
-              signing ||
-              currentResult.preparationPassed !== true ||
-              currentResult.simulation?.passed !== true ||
-              currentResult.safety?.passed !== true ||
-              !currentHistory?.historyComplete ||
-              currentHistory.unresolvedCount > 0 ||
-              Boolean(historyError) ||
-              signedOrder === currentResult.orderId
-            }
-            onClick={() => void signPreparedOrder()}
-            className="w-full rounded-lg bg-violet-600 py-3 font-semibold text-white hover:bg-violet-500 disabled:opacity-40"
-          >
-            {signing
-              ? "Phantom onayı bekleniyor..."
-              : signedOrder === currentResult.orderId
-                ? "Phantom imzalama başarılı"
-                : "Phantom ile Alımı Onayla"}
-          </button>
-        )}
-
       {signedOrder &&
         signedOrder === currentResult?.orderId && (
-          <div className="rounded-lg bg-emerald-500/10 p-3 text-sm text-emerald-400">
+          <div className="rounded-lg bg-emerald-500/10 p-2 text-xs text-emerald-400">
             Phantom imzalama başarılı.
             İşlem blockchain ağına gönderilmedi.
           </div>
@@ -586,8 +555,8 @@ export default function RealOrderPanel({
         Gerçek para gönderimi kapalıdır.
       </p>
 
-      <div className="rounded-lg border border-slate-800 p-4">
-
+      <details className="rounded-lg border border-slate-800 p-2">
+        <summary className="cursor-pointer text-sm font-semibold">İşlem kayıtları · {currentHistory?.confirmedCount ?? "—"} onaylı</summary>
         <div className="flex items-center justify-between">
           <h3 className="font-semibold">
             İşlem Kayıtları
@@ -688,7 +657,7 @@ export default function RealOrderPanel({
           )}
 
         </div>
-      </div>
+      </details>
     </div>
   );
 }
