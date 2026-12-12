@@ -29,7 +29,7 @@ import {
   releaseWalletLock,
 } from "../wallet-guard";
 
-const VERSION = "2.3.1";
+const VERSION = "2.3.3";
 
 // Keep execution disabled until the remaining
 // transaction and balance checks are completed.
@@ -121,6 +121,17 @@ async function handlePost(request: Request) {
       }, 404);
     }
 
+    if (order.mode !== "live") {
+      return respond({
+        success: false,
+        error: "SIGNATURE_TEST_ORDER_NOT_EXECUTABLE",
+        executionEnabled: false,
+        realTradeExecuted: false,
+        retryAllowed: false,
+        version: VERSION,
+      }, 403);
+    }
+
     if (order.status !== "prepared") {
       return respond({
         success: false,
@@ -128,6 +139,17 @@ async function handlePost(request: Request) {
         order: publicOrder(order),
         retryAllowed: false,
       }, 409);
+    }
+
+    if (order.side === "sell") {
+      return respond({
+        success: false,
+        error: "LIVE_SELL_ECONOMICS_NOT_VERIFIED",
+        executionEnabled: false,
+        realTradeExecuted: false,
+        retryAllowed: false,
+        version: VERSION,
+      }, 403);
     }
 
     if (Date.now() >= order.expiresAt) {
@@ -347,6 +369,22 @@ export async function POST(request: Request) {
 
     if (origin !== new URL(request.url).origin) {
       return respond("INVALID_ORIGIN", 403);
+    }
+
+    if (
+      !EXECUTION_READY ||
+      process.env.REAL_TRADING_ENABLED !== "true"
+    ) {
+      return Response.json({
+        success: false,
+        error: "REAL_TRADING_DISABLED",
+        executionEnabled: false,
+        realTradeExecuted: false,
+        version: VERSION,
+      }, {
+        status: 403,
+        headers: { "Cache-Control": "no-store" },
+      });
     }
 
     const body = await request.clone().json();

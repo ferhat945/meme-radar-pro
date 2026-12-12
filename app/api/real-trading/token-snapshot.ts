@@ -166,6 +166,15 @@ export function compareTokenSnapshots(
 
   let inspectedAccounts = 0;
 
+  let preOwnedLamports = ZERO;
+  let postOwnedLamports = ZERO;
+
+  let createdAccounts = 0;
+  let closedAccounts = 0;
+
+  let nativeAccountChanged = false;
+  let extendedAccountPresent = false;
+
   try {
     const address = new PublicKey(
       input.address
@@ -226,6 +235,66 @@ export function compareTokenSnapshots(
       }
 
       inspectedAccounts++;
+
+      const preAccount = input.before[index];
+      const postAccount = input.after[index];
+
+      if (ownedBefore) {
+        if (
+          !preAccount ||
+          !Number.isSafeInteger(preAccount.lamports) ||
+          preAccount.lamports < 0
+        ) {
+          throw new Error("INVALID_PRE_TOKEN_LAMPORTS");
+        }
+
+        preOwnedLamports += BigInt(
+          preAccount.lamports
+        );
+
+        if (
+          before.program === TOKEN_2022_PROGRAM &&
+          Buffer.from(preAccount.data[0], "base64").length > 165
+        ) {
+          extendedAccountPresent = true;
+        }
+      }
+
+      if (ownedAfter) {
+        if (
+          !postAccount ||
+          !Number.isSafeInteger(postAccount.lamports) ||
+          postAccount.lamports < 0
+        ) {
+          throw new Error("INVALID_POST_TOKEN_LAMPORTS");
+        }
+
+        postOwnedLamports += BigInt(
+          postAccount.lamports
+        );
+
+        if (
+          after.program === TOKEN_2022_PROGRAM &&
+          Buffer.from(postAccount.data[0], "base64").length > 165
+        ) {
+          extendedAccountPresent = true;
+        }
+      }
+
+      if (!preAccount && ownedAfter) {
+        createdAccounts++;
+      }
+
+      if (ownedBefore && !postAccount) {
+        closedAccounts++;
+      }
+
+      if (
+        (ownedBefore && before.native) ||
+        (ownedAfter && after.native)
+      ) {
+        nativeAccountChanged = true;
+      }
 
       if (
         before &&
@@ -337,6 +406,26 @@ export function compareTokenSnapshots(
 
     inspectedAccounts,
 
-    version: "3.0.3",
+    preOwnedTokenLamports:
+      preOwnedLamports.toString(),
+
+    postOwnedTokenLamports:
+      postOwnedLamports.toString(),
+
+    ownedTokenLamportDelta: (
+      postOwnedLamports - preOwnedLamports
+    ).toString(),
+
+    createdAccounts,
+    closedAccounts,
+    nativeAccountChanged,
+    extendedAccountPresent,
+
+    rentAccountingObserved:
+      reasons.length === 0,
+
+    grossSwapOutputVerified: false,
+
+    version: "3.0.4",
   };
 }

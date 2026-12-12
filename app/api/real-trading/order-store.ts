@@ -16,7 +16,7 @@ import {
   createHash,
 } from "node:crypto";
 
-const VERSION = "2.1.5";
+const VERSION = "2.1.6";
 
 const STORE_DIR = path.join(
   process.cwd(),
@@ -55,6 +55,8 @@ export type StoredOrder = {
   transactionHash: string;
 
   status: OrderStatus;
+
+  mode?: "signature-test" | "live";
 
   signature: string | null;
   error: string | null;
@@ -189,6 +191,8 @@ export async function createOrder(
       hashTransaction(input.transaction),
 
     status: "prepared",
+
+    mode: "signature-test",
 
     signature: null,
     error: null,
@@ -458,6 +462,8 @@ export function publicOrder(
       order.minimumOutAmount,
 
     status: order.status,
+
+    mode: order.mode ?? "signature-test",
     signature: order.signature,
     error: order.error,
 

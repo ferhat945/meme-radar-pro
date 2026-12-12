@@ -203,7 +203,24 @@ export async function releaseWalletLock(
 
   const filename = lockPath(address);
 
-  const handle = await open(filename, "r");
+  let handle;
+
+  try {
+    handle = await open(filename, "r");
+  } catch (error) {
+    if (
+      (error as NodeJS.ErrnoException).code === "ENOENT"
+    ) {
+      return {
+        released: false,
+        alreadyReleased: true,
+        address,
+        orderId,
+      };
+    }
+
+    throw error;
+  }
 
   try {
     const content = await handle.readFile(
@@ -225,9 +242,25 @@ export async function releaseWalletLock(
     await handle.close();
   }
 
-  await unlink(filename);
+  try {
+    await unlink(filename);
+  } catch (error) {
+    if (
+      (error as NodeJS.ErrnoException).code === "ENOENT"
+    ) {
+      return {
+        released: false,
+        alreadyReleased: true,
+        address,
+        orderId,
+      };
+    }
+
+    throw error;
+  }
 
   return {
+    alreadyReleased: false,
     released: true,
     address,
     orderId,

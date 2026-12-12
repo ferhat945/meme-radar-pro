@@ -17,9 +17,37 @@ import {
   releaseWalletLock,
 } from "../wallet-guard";
 
-const VERSION = "3.0.0";
+const VERSION = "3.0.1";
 
 const recovering = new Set<string>();
+
+async function recoverTerminalLock(
+  address: string,
+  orderId: string
+) {
+  try {
+    const result = await releaseWalletLock(
+      address,
+      orderId
+    );
+
+    return {
+      walletLockReleased: result.released,
+      walletLockAlreadyReleased:
+        result.alreadyReleased === true,
+      walletLockRecoveryError: null,
+    };
+  } catch (error) {
+    return {
+      walletLockReleased: false,
+      walletLockAlreadyReleased: false,
+      walletLockRecoveryError:
+        error instanceof Error
+          ? error.message
+          : "LOCK_RECOVERY_FAILED",
+    };
+  }
+}
 
 function respond(data: unknown, status = 200) {
   return NextResponse.json(data, {
@@ -100,6 +128,8 @@ async function handlePost(request: Request) {
         success: true,
         order: publicOrder(order),
         status: order.status,
+        resolved: true,
+        ...await recoverTerminalLock(address, orderId),
         retryAllowed: false,
         heliusRpcRequests: 0,
         version: VERSION,
@@ -155,6 +185,8 @@ async function handlePost(request: Request) {
         success: true,
         order: publicOrder(latest),
         status: latest.status,
+        resolved: true,
+        ...await recoverTerminalLock(address, orderId),
         retryAllowed: false,
         heliusRpcRequests: 1,
         version: VERSION,
