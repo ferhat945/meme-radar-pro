@@ -1,0 +1,651 @@
+﻿
+import "server-only";
+
+import {
+  PublicKey,
+  VersionedTransaction,
+} from "@solana/web3.js";
+
+import { compareTokenSnapshots } from "./token-snapshot";
+import { verifyEconomics } from "./economics";
+
+import { resolveAddressTables } from "./address-tables";
+
+const VERSION = "3.0.6";
+
+const RPC_TIMEOUT_MS = 8000;
+
+type SimulationInput = {
+  transaction: string;
+  address: string;
+  side: "buy" | "sell";
+  inAmount: string;
+  mint?: string;
+  minimumOutAmount?: string;
+};
+
+async function rpc(
+  method: string,
+  params: unknown[]
+) {
+  const rpcUrl = process.env.SOLANA_RPC_URL;
+
+  if (!rpcUrl) {
+    throw new Error("SOLANA_RPC_URL_MISSING");
+  }
+
+  const response = await fetch(rpcUrl, {
+    method: "POST",
+
+    headers: {
+      "Content-Type": "application/json",
+    },
+
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method,
+      params,
+    }),
+
+    cache: "no-store",
+
+    signal: AbortSignal.timeout(
+      RPC_TIMEOUT_MS
+    ),
+  });
+
+  const data = await response.json();
+
+  if (
+    !response.ok ||
+    data.error ||
+    data.result === undefined
+  ) {
+    throw new Error(
+      `RPC_${method.toUpperCase()}_FAILED`
+    );
+  }
+
+  return data.result;
+}
+
+export async function simulatePreparedTransaction(
+  input: SimulationInput
+) {
+  const startedAt = Date.now();
+
+  let rpcRequests = 0;
+
+  const reasons: string[] = [];
+  const warnings: string[] = [];
+
+  let balanceLamports: string | null = null;
+  let feeLamports: string | null = null;
+
+  let unitsConsumed: number | null = null;
+  let simulationSlot: number | null = null;
+
+  let simulationPassed = false;
+
+  let tokenSnapshot:
+    ReturnType<typeof compareTokenSnapshots> | null = null;
+
+  let economics:
+    ReturnType<typeof verifyEconomics> | null = null;
+
+  let accountKeys: string[] = [];
+
+  let accountSnapshotSlot: number | null = null;
+
+let preSolLamports: string | null = null;
+let postSolLamports: string | null = null;
+let solDeltaLamports: string | null = null;
+let preSlot: number | null = null;
+let solSnapshotPassed = false;
+
+  try {
+    if (
+      typeof input.transaction !== "string" ||
+      !input.transaction ||
+      input.transaction.length > 10000
+    ) {
+      throw new Error("INVALID_TRANSACTION");
+    }
+
+    if (
+      !/^[1-9][0-9]{0,19}$/.test(input.inAmount) ||
+      BigInt(input.inAmount) >
+        BigInt("18446744073709551615")
+    ) {
+      throw new Error("INVALID_INPUT_AMOUNT");
+    }
+
+    if (
+      input.side !== "buy" &&
+      input.side !== "sell"
+    ) {
+      throw new Error("INVALID_SIDE");
+    }
+
+    const address = new PublicKey(
+      input.address
+    ).toString();
+
+    if (address !== input.address) {
+      throw new Error("INVALID_WALLET_ADDRESS");
+    }
+
+    const transaction =
+      VersionedTransaction.deserialize(
+        Buffer.from(
+          input.transaction,
+          "base64"
+        )
+      );
+
+    const signerCount =
+      transaction.message.header
+        .numRequiredSignatures;
+
+    const signers =
+      transaction.message.staticAccountKeys
+        .slice(0, signerCount)
+        .map((key) => key.toString());
+
+    if (!signers.includes(address)) {
+      throw new Error(
+        "WALLET_SIGNER_MISMATCH"
+      );
+    }
+
+    const feePayer =
+      transaction.message.staticAccountKeys[0]
+        ?.toString();
+
+    const walletPaysFee =
+      feePayer === address;
+
+    const messageBase64 = Buffer.from(
+      transaction.message.serialize()
+    ).toString("base64");
+
+    const message = transaction.message;
+
+    if (
+      !("addressTableLookups" in message) ||
+      !Array.isArray(message.addressTableLookups)
+    ) {
+      throw new Error(
+        "UNSUPPORTED_MESSAGE_VERSION"
+      );
+    }
+
+    const lookups = message.addressTableLookups;
+
+    if (lookups.length > 0) {
+      rpcRequests++;
+    }
+
+    const resolvedTables =
+      await resolveAddressTables(
+        lookups,
+        rpc
+      );
+
+    accountKeys = [
+      ...message.staticAccountKeys.map(
+        (key) => key.toString()
+      ),
+      ...resolvedTables.writable,
+      ...resolvedTables.readonly,
+    ];
+
+    if (
+      accountKeys.length === 0 ||
+      accountKeys.length > 64 ||
+      new Set(accountKeys).size !== accountKeys.length
+    ) {
+      throw new Error(
+        "UNSUPPORTED_ACCOUNT_COUNT"
+      );
+    }
+
+    if (!walletPaysFee || signerCount !== 1) {
+      throw new Error(
+        "UNSUPPORTED_SIGNER_LAYOUT"
+      );
+    }
+
+    const MAX_SNAPSHOT_ATTEMPTS = 3;
+
+    const walletIndexForSnapshot =
+      accountKeys.indexOf(address);
+
+    async function readSnapshot() {
+      rpcRequests += 2;
+
+      const [fee, accounts] = await Promise.all([
+        rpc("getFeeForMessage", [
+          messageBase64,
+          { commitment: "confirmed" },
+        ]),
+
+        rpc("getMultipleAccounts", [
+          accountKeys,
+          {
+            commitment: "confirmed",
+            encoding: "base64",
+            minContextSlot: resolvedTables.slot ?? 0,
+          },
+        ]),
+      ]);
+
+      const wallet =
+        accounts?.value?.[walletIndexForSnapshot];
+
+      if (
+        !wallet ||
+        wallet.owner !== "11111111111111111111111111111111" ||
+        wallet.executable !== false ||
+        !Number.isSafeInteger(wallet.lamports) ||
+        wallet.lamports < 0
+      ) {
+        throw new Error("INVALID_WALLET_SNAPSHOT");
+      }
+
+      const balance = {
+        context: accounts.context,
+        value: wallet.lamports,
+      };
+
+      const slots = [
+        fee?.context?.slot,
+        accounts?.context?.slot,
+      ];
+
+      if (
+        !slots.every(
+          slot => Number.isSafeInteger(slot) && slot >= 0
+        )
+      ) {
+        throw new Error("RPC_SNAPSHOT_SLOT_UNAVAILABLE");
+      }
+
+      const minContextSlot = Math.max(
+        ...slots,
+        resolvedTables.slot ?? 0
+      );
+
+      rpcRequests++;
+
+      const simulated = await rpc("simulateTransaction", [
+        input.transaction,
+        {
+          encoding: "base64",
+          commitment: "confirmed",
+          minContextSlot,
+          sigVerify: false,
+          replaceRecentBlockhash: false,
+
+          accounts: {
+            encoding: "base64",
+            addresses: accountKeys,
+          },
+        },
+      ]);
+
+      return {
+        balance,
+        fee,
+        accounts,
+        simulated,
+      };
+    }
+
+    let snapshot = await readSnapshot();
+
+    for (
+      let attempt = 1;
+      attempt < MAX_SNAPSHOT_ATTEMPTS;
+      attempt++
+    ) {
+      if (snapshot.simulated?.value?.err !== null) {
+        break;
+      }
+
+      const slot = snapshot.simulated?.context?.slot;
+
+      if (
+        Number.isSafeInteger(slot) &&
+        snapshot.accounts?.context?.slot === slot
+      ) {
+        break;
+      }
+
+      snapshot = await readSnapshot();
+    }
+
+    const balanceResult = snapshot.balance;
+    const feeResult = snapshot.fee;
+    const accountResult = snapshot.accounts;
+    const simulationResult = snapshot.simulated;
+
+    if (
+      !Number.isSafeInteger(
+        balanceResult?.value
+      ) ||
+      balanceResult.value < 0
+    ) {
+      reasons.push("BALANCE_UNKNOWN");
+    } else {
+      balanceLamports = String(
+        balanceResult.value
+      );
+    }
+
+    if (
+      !Number.isSafeInteger(
+        feeResult?.value
+      ) ||
+      feeResult.value < 0
+    ) {
+      reasons.push(
+        "FEE_OR_BLOCKHASH_UNAVAILABLE"
+      );
+    } else {
+      feeLamports = String(
+        feeResult.value
+      );
+    }
+
+    if (
+      balanceLamports !== null &&
+      feeLamports !== null
+    ) {
+      const balance = BigInt(
+        balanceLamports
+      );
+
+      const fee = walletPaysFee
+        ? BigInt(feeLamports)
+        : BigInt(0);
+
+      const required =
+        input.side === "buy"
+          ? BigInt(input.inAmount) + fee
+          : fee;
+
+      if (balance < required) {
+        reasons.push(
+          "INSUFFICIENT_SOL_BALANCE"
+        );
+      }
+    }
+
+    const simulation =
+      simulationResult?.value;
+
+    simulationSlot =
+      typeof simulationResult?.context?.slot
+        === "number"
+        ? simulationResult.context.slot
+        : null;
+
+    if (
+      !simulation ||
+      !Object.prototype.hasOwnProperty.call(
+        simulation,
+        "err"
+      )
+    ) {
+      reasons.push(
+        "SIMULATION_RESULT_MISSING"
+      );
+
+    } else if (simulation.err !== null) {
+      reasons.push(
+        "TRANSACTION_SIMULATION_FAILED"
+      );
+
+      warnings.push(
+        JSON.stringify(simulation.err)
+      );
+
+    } else {
+      simulationPassed = true;
+    }
+
+    if (
+      typeof simulation?.unitsConsumed
+        === "number"
+    ) {
+      unitsConsumed =
+        simulation.unitsConsumed;
+    }
+
+    const walletIndex =
+      accountKeys.indexOf(address);
+
+    const postAccount =
+      simulation?.accounts?.[walletIndex];
+
+    const snapshotSlot =
+      balanceResult?.context?.slot;
+
+    if (
+      Number.isSafeInteger(snapshotSlot) &&
+      snapshotSlot >= 0
+    ) {
+      preSlot = snapshotSlot;
+    }
+
+    if (balanceLamports !== null) {
+      preSolLamports = balanceLamports;
+    }
+
+    if (
+      postAccount &&
+      Number.isSafeInteger(
+        postAccount.lamports
+      ) &&
+      postAccount.lamports >= 0 &&
+      postAccount.owner ===
+        "11111111111111111111111111111111" &&
+      postAccount.executable === false
+    ) {
+      postSolLamports =
+        String(postAccount.lamports);
+    }
+
+    if (
+      preSolLamports !== null &&
+      postSolLamports !== null
+    ) {
+      solDeltaLamports = (
+        BigInt(postSolLamports) -
+        BigInt(preSolLamports)
+      ).toString();
+    }
+
+    solSnapshotPassed =
+      simulationPassed &&
+      walletPaysFee &&
+      preSlot !== null &&
+      preSlot === simulationSlot &&
+      preSolLamports !== null &&
+      postSolLamports !== null;
+
+    if (!solSnapshotPassed) {
+      warnings.push(
+        "SOL_SNAPSHOT_NOT_VERIFIED"
+      );
+    }
+
+    if (
+      Number.isSafeInteger(
+        accountResult?.context?.slot
+      )
+    ) {
+      accountSnapshotSlot =
+        accountResult.context.slot;
+    }
+
+    if (
+      resolvedTables.slot !== null &&
+      (
+        accountSnapshotSlot === null ||
+        accountSnapshotSlot < resolvedTables.slot ||
+        simulationSlot === null ||
+        simulationSlot < resolvedTables.slot
+      )
+    ) {
+      reasons.push(
+        "ADDRESS_TABLE_SNAPSHOT_MISMATCH"
+      );
+    }
+
+    const preWallet =
+      accountResult?.value?.[walletIndex];
+
+    if (
+      !preWallet ||
+      preWallet.owner !==
+        "11111111111111111111111111111111" ||
+      preWallet.executable !== false ||
+      !Number.isSafeInteger(preWallet.lamports) ||
+      String(preWallet.lamports) !== preSolLamports
+    ) {
+      reasons.push(
+        "PRE_WALLET_SNAPSHOT_MISMATCH"
+      );
+    }
+
+    if (
+      !solSnapshotPassed ||
+      accountSnapshotSlot !== simulationSlot
+    ) {
+      reasons.push(
+        "ECONOMIC_SNAPSHOT_SLOT_MISMATCH"
+      );
+    }
+
+    if (!input.mint || !input.minimumOutAmount) {
+      reasons.push(
+        "ECONOMIC_INPUT_REQUIRED"
+      );
+    } else if (
+      !Array.isArray(accountResult?.value) ||
+      !Array.isArray(simulation?.accounts)
+    ) {
+      reasons.push(
+        "TOKEN_SNAPSHOT_UNAVAILABLE"
+      );
+    } else {
+      tokenSnapshot = compareTokenSnapshots({
+        address,
+        mint: input.mint,
+        accountKeys,
+        before: accountResult.value,
+        after: simulation.accounts,
+      });
+
+      reasons.push(...tokenSnapshot.reasons);
+
+      if (
+        tokenSnapshot.passed &&
+        solSnapshotPassed &&
+        accountSnapshotSlot === simulationSlot &&
+        preSolLamports !== null &&
+        postSolLamports !== null &&
+        feeLamports !== null &&
+        preSlot !== null &&
+        simulationSlot !== null
+      ) {
+        economics = verifyEconomics({
+          side: input.side,
+          inAmount: input.inAmount,
+          minimumOutAmount: input.minimumOutAmount,
+          preSolLamports,
+          postSolLamports,
+          preTokenRaw: tokenSnapshot.preTokenRaw,
+          postTokenRaw: tokenSnapshot.postTokenRaw,
+          feeLamports,
+          preSlot,
+          simulationSlot,
+        });
+
+        reasons.push(...economics.reasons);
+      }
+    }
+
+    if (!economics?.passed) {
+      reasons.push(
+        "ECONOMIC_VALIDATION_NOT_PASSED"
+      );
+    }
+
+    if (!walletPaysFee) {
+      warnings.push(
+        "EXTERNAL_FEE_PAYER"
+      );
+    }
+
+  } catch (error) {
+    reasons.push(
+      error instanceof Error
+        ? error.message
+        : "SIMULATION_CHECK_FAILED"
+    );
+  }
+
+  return {
+    passed:
+      simulationPassed &&
+      reasons.length === 0,
+
+    simulationPassed,
+
+    reasons: [...new Set(reasons)],
+    warnings: [...new Set(warnings)],
+
+    balanceLamports,
+    feeLamports,
+
+    unitsConsumed,
+    simulationSlot,
+
+    checkedAt: Date.now(),
+
+    durationMs:
+      Date.now() - startedAt,
+
+    heliusRpcRequests: rpcRequests,
+
+    signaturesVerified: false,
+
+    preSolLamports,
+    postSolLamports,
+    solDeltaLamports,
+    preSlot,
+    solSnapshotPassed,
+
+    tokenSnapshot,
+    economics,
+    accountSnapshotSlot,
+
+    economicLimitsPassed:
+      economics?.passed === true &&
+      reasons.length === 0,
+
+    transactionEconomicsVerified: false,
+
+    networkFeesFullyIncluded: false,
+
+    sellabilityVerified: false,
+
+    realTradeExecuted: false,
+
+    version: VERSION,
+  };
+}
