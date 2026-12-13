@@ -8,10 +8,11 @@ import {
 
 import { compareTokenSnapshots } from "./token-snapshot";
 import { verifyEconomics } from "./economics";
+import { inspectSellOutput } from "./sell-output";
 
 import { resolveAddressTables } from "./address-tables";
 
-const VERSION = "3.0.8";
+const VERSION = "3.0.9";
 
 const RPC_TIMEOUT_MS = 8000;
 
@@ -87,6 +88,9 @@ export async function simulatePreparedTransaction(
   let simulationSlot: number | null = null;
 
   let simulationPassed = false;
+
+  let sellOutput:
+    ReturnType<typeof inspectSellOutput> | null = null;
 
   let tokenSnapshot:
     ReturnType<typeof compareTokenSnapshots> | null = null;
@@ -615,6 +619,24 @@ let solSnapshotPassed = false;
       }
     }
 
+    if (
+      input.side === "sell" &&
+      simulationPassed &&
+      input.minimumOutAmount &&
+      preSolLamports !== null &&
+      postSolLamports !== null &&
+      feeLamports !== null
+    ) {
+      sellOutput = inspectSellOutput({
+        address,
+        minimumOutAmount: input.minimumOutAmount,
+        preSolLamports,
+        postSolLamports,
+        feeLamports,
+        innerInstructions: simulation?.innerInstructions ?? [],
+      });
+    }
+
     if (!economics?.passed) {
       reasons.push(
         "ECONOMIC_VALIDATION_NOT_PASSED"
@@ -668,6 +690,7 @@ let solSnapshotPassed = false;
 
     tokenSnapshot,
     economics,
+    sellOutput,
     accountSnapshotSlot,
 
     economicLimitsPassed:
