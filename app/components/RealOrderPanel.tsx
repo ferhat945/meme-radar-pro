@@ -8,6 +8,7 @@ import {
   useCallback,
 } from "react";
 
+import { signAndExecuteOrder } from "./realTradingExecution";
 import { signJupiterTransaction } from "./realTradingSigner";
 
 type Props = {
@@ -172,6 +173,8 @@ export default function RealOrderPanel({
   const [preparedFor, setPreparedFor] =
     useState("");
 
+  const [liveMode, setLiveMode] = useState(false);
+
   const [signedOrder, setSignedOrder] =
     useState<string | null>(null);
 
@@ -181,7 +184,7 @@ export default function RealOrderPanel({
   const lock = useRef(false);
 
   const identity =
-    `${address}:${mint}:${amount}`;
+    `${address}:${mint}:${amount}:${liveMode}`;
 
   const currentResult =
     preparedFor === identity
@@ -307,6 +310,7 @@ export default function RealOrderPanel({
             mint,
             amount: rawAmount,
             side: "buy",
+            mode: liveMode ? "live" : "signature-test",
           }),
 
           cache: "no-store",
@@ -338,18 +342,45 @@ export default function RealOrderPanel({
         throw new Error("Kayip orani dogrulanamadi.");
       }
 
-      // Signature-only test. No transaction broadcast.
       if (
-        data.simulationOnly !== true ||
-        data.executionEnabled !== false
+        data.simulationOnly !== !liveMode ||
+        data.executionEnabled !== liveMode
       ) {
-        throw new Error("TEST_MODE_REQUIRED");
+        throw new Error("ORDER_MODE_MISMATCH");
       }
 
-      if (Date.now() >= data.expiresAt) throw new Error("ORDER_EXPIRED");
+      if (Date.now() >= data.expiresAt) {
+        throw new Error("ORDER_EXPIRED");
+      }
+
       setSigning(true);
-      await signJupiterTransaction(data.transaction, address);
-      if (Date.now() >= data.expiresAt) throw new Error("ORDER_EXPIRED");
+
+      if (liveMode) {
+        if (!window.confirm(
+          "GERCEK ALIS: SOL harcanacak. Phantom ile onayliyor musun?"
+        )) {
+          throw new Error("USER_CANCELLED");
+        }
+
+        const execution = await signAndExecuteOrder({
+          orderId: data.orderId,
+          address,
+          transaction: data.transaction,
+          expiresAt: data.expiresAt,
+        });
+
+        if (!execution.blockchainConfirmed) {
+          throw new Error(
+            execution.error ?? "EXECUTION_UNVERIFIED_DO_NOT_RETRY"
+          );
+        }
+      } else {
+        await signJupiterTransaction(
+          data.transaction,
+          address
+        );
+      }
+
       setSignedOrder(data.orderId);
     } catch (error) {
       setError(error instanceof Error ? error.message : "İşlem başarısız.");
@@ -398,6 +429,19 @@ export default function RealOrderPanel({
 
   return (
     <div className="mt-2 space-y-2">
+      <label className="flex items-center gap-2 rounded-lg border border-amber-500/30 bg-slate-900 p-3 text-xs text-amber-300">
+        <input
+          type="checkbox"
+          checked={liveMode}
+          disabled={busy}
+          onChange={(event) => {
+            setLiveMode(event.target.checked);
+            setSignedOrder(null);
+          }}
+        />
+        Gerçek alış modu
+        (varsayılan kapalı)
+      </label>
 
       <p className="text-xs text-amber-400">
         Sadece imza testi. Riskli teklifler de test edilebilir.

@@ -601,7 +601,27 @@ export default function RealTradingDashboard() {
                     </td>
 
                     <td className="p-2 text-slate-300">
-                      {priceText(jupiterPrices[token.mint])}
+                      {priceText(
+  pricesFresh && jupiterPrices[token.mint] > 0
+    ? jupiterPrices[token.mint]
+    : !stale &&
+        token.marketFresh === true &&
+        typeof token.price === "number" &&
+        Number.isFinite(token.price) &&
+        token.price > 0
+      ? token.price
+      : null
+)}
+{!(pricesFresh && jupiterPrices[token.mint] > 0) &&
+  !stale &&
+  token.marketFresh === true &&
+  typeof token.price === "number" &&
+  Number.isFinite(token.price) &&
+  token.price > 0 && (
+    <div className="text-[10px] text-amber-400">
+      DexScreener referans
+    </div>
+  )}
                       {priceObservedAt > 0 &&
                         jupiterPrices[token.mint] !== undefined && (
                           <div className={`text-[10px] leading-tight ${
@@ -799,19 +819,19 @@ export default function RealTradingDashboard() {
   onBusyChange={handleOrderBusy}
 /></details>
 
-<details className="mt-2 rounded-lg border border-slate-800 p-2"><summary className="cursor-pointer text-sm font-semibold">Kar / Zarar</summary><RealPnlPanel
-  address={address}
-  disabled={busy || preparingOrder}
-  onBusyChange={handleOrderBusy}
-/></details>
+
         </div>
       </div>
 
       <div className={PANEL}>
-        <h2 className="font-semibold">Açık Pozisyonlar</h2>
-        <p className="mt-2 text-sm text-slate-500">
-          Gerçek cüzdan pozisyonları henüz bağlanmadı.
-        </p>
+        <h2 className="mb-3 font-semibold">
+          Açık Pozisyonlar ve Gerçek Kâr / Zarar
+        </h2>
+        <RealPnlPanel
+          address={address}
+          disabled={busy || preparingOrder}
+          onBusyChange={handleOrderBusy}
+        />
       </div>
 
       <div className={PANEL}>

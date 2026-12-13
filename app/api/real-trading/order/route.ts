@@ -220,11 +220,24 @@ export async function POST(request: Request) {
       side,
     } = body;
 
+    if (
+      body.mode !== undefined &&
+      body.mode !== "signature-test" &&
+      body.mode !== "live"
+    ) {
+      return respond({
+        success: false,
+        error: "INVALID_ORDER_MODE",
+      }, 400);
+    }
+
     const liveRequested = body.mode === "live";
 
     // Keep live preparation disabled until the
     // execution and settlement tests are complete.
-    const LIVE_PREPARATION_READY = false;
+    const LIVE_PREPARATION_READY =
+      process.env.REAL_TRADING_ENABLED === "true" &&
+      process.env.REAL_TRADING_PREPARATION_ENABLED === "true";
 
     if (liveRequested && !LIVE_PREPARATION_READY) {
       return respond({
@@ -252,6 +265,28 @@ export async function POST(request: Request) {
     // ========================================
     // BUY SAFETY CHECK
     // ========================================
+
+    if (liveRequested) {
+      if (
+        !process.env.REAL_TRADING_WALLET_ADDRESS ||
+        address !== process.env.REAL_TRADING_WALLET_ADDRESS
+      ) {
+        return respond({
+          success: false,
+          error: "LIVE_WALLET_NOT_ALLOWED",
+        }, 403);
+      }
+
+      if (
+        side === "buy" &&
+        BigInt(amount) > BigInt(10000000)
+      ) {
+        return respond({
+          success: false,
+          error: "LIVE_BUY_ABOVE_LIMIT",
+        }, 422);
+      }
+    }
 
     const walletGuard =
       await checkWalletOrders(address);
@@ -860,6 +895,23 @@ export async function POST(request: Request) {
       }, 422);
     }
 
+    if (
+      liveRequested &&
+      side === "sell" &&
+      (
+        simulation.sellOutputSafetyPassed !== true ||
+        simulation.atomicEconomicLimitsPassed !== true ||
+        simulation.accountAuthoritySlotMatched !== true
+      )
+    ) {
+      return respond({
+        success: false,
+        error: "LIVE_SELL_SIMULATION_UNVERIFIED",
+        executionEnabled: false,
+        realTradeExecuted: false,
+      }, 422);
+    }
+
     if (Date.now() >= expiresAt) {
       return respond({
         success: false,
@@ -944,7 +996,7 @@ export async function POST(request: Request) {
         storedOrder.expiresAt,
 
       transactionReady: true,
-      simulationOnly: true,
+      simulationOnly: !liveRequested,
       preparationPassed: true,
       transaction: storedOrder.transaction,
 
@@ -1018,9 +1070,8 @@ export async function POST(request: Request) {
       totalLatencyMs:
         Date.now() - startedAt,
 
-      // Live execution is deliberately disabled.
-
-      executionEnabled: false,
+      // Server tarafindaki ayri izinler gereklidir.
+      executionEnabled: liveRequested,
 
       tokenSafetyChecksPassed:
         side === "buy"

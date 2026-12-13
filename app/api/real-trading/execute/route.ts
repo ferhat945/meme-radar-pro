@@ -34,7 +34,9 @@ const VERSION = "2.3.3";
 
 // Keep execution disabled until the remaining
 // transaction and balance checks are completed.
-const EXECUTION_READY = false;
+const EXECUTION_READY =
+  process.env.REAL_TRADING_ENABLED === "true" &&
+  process.env.REAL_TRADING_EXECUTION_ENABLED === "true";
 
 // Execution remains disabled until
 // economic validation and recovery
@@ -120,6 +122,28 @@ async function handlePost(request: Request) {
         success: false,
         error: "ORDER_NOT_FOUND",
       }, 404);
+    }
+
+    if (
+      !process.env.REAL_TRADING_WALLET_ADDRESS ||
+      order.address !== process.env.REAL_TRADING_WALLET_ADDRESS
+    ) {
+      return respond({
+        success: false,
+        error: "LIVE_WALLET_NOT_ALLOWED",
+        retryAllowed: false,
+      }, 403);
+    }
+
+    if (
+      order.side === "buy" &&
+      BigInt(order.inAmount) > BigInt(10000000)
+    ) {
+      return respond({
+        success: false,
+        error: "LIVE_BUY_ABOVE_LIMIT",
+        retryAllowed: false,
+      }, 422);
     }
 
     if (order.mode !== "live") {

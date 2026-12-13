@@ -3,6 +3,7 @@
 
 import { useState, useRef } from "react";
 
+import { signAndExecuteOrder } from "./realTradingExecution";
 import { signJupiterTransaction } from "./realTradingSigner";
 
 type Props = {
@@ -148,6 +149,8 @@ export default function RealSellPanel({
 
   const [order, setOrder] =
     useState<SellOrder | null>(null);
+
+  const [liveMode, setLiveMode] = useState(false);
 
   const [signedOrder, setSignedOrder] =
     useState<string | null>(null);
@@ -393,6 +396,7 @@ export default function RealSellPanel({
             mint: selectedMint,
             amount: sellAmount,
             side: "sell",
+            mode: liveMode ? "live" : "signature-test",
           }),
 
           cache: "no-store",
@@ -425,8 +429,8 @@ export default function RealSellPanel({
         data.address !== address ||
         data.mint !== selectedMint ||
         data.side !== "sell" ||
-        data.simulationOnly !== true ||
-        data.executionEnabled !== false ||
+        data.simulationOnly !== !liveMode ||
+        data.executionEnabled !== liveMode ||
         data.inAmount !== sellAmount ||
         !data.orderId ||
         !data.transaction ||
@@ -453,10 +457,31 @@ export default function RealSellPanel({
         "Phantom imzasi bekleniyor..."
       );
 
-      await signJupiterTransaction(
-        data.transaction,
-        address
-      );
+      if (liveMode) {
+        if (!window.confirm(
+          "GERCEK SATIS: Tokenlar blockchain uzerinde satilsin mi?"
+        )) {
+          throw new Error("USER_CANCELLED");
+        }
+
+        const execution = await signAndExecuteOrder({
+          orderId: data.orderId,
+          address,
+          transaction: data.transaction,
+          expiresAt: data.expiresAt,
+        });
+
+        if (!execution.blockchainConfirmed) {
+          throw new Error(
+            execution.error ?? "EXECUTION_UNVERIFIED_DO_NOT_RETRY"
+          );
+        }
+      } else {
+        await signJupiterTransaction(
+          data.transaction,
+          address
+        );
+      }
 
       if (getCurrentTime() >= data.expiresAt) {
         throw new Error("ORDER_EXPIRED");
@@ -483,6 +508,19 @@ export default function RealSellPanel({
 
   return (
     <div className="mt-5 space-y-4 rounded-xl border border-slate-800 bg-slate-950 p-5">
+
+      <label className="flex items-center gap-2 text-xs text-amber-300">
+        <input
+          type="checkbox"
+          checked={liveMode}
+          disabled={busy}
+          onChange={(event) => {
+            setLiveMode(event.target.checked);
+            resetOrder();
+          }}
+        />
+        Gercek satis modu (varsayilan kapali)
+      </label>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
 
