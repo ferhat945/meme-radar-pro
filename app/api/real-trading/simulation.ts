@@ -11,7 +11,7 @@ import { verifyEconomics } from "./economics";
 
 import { resolveAddressTables } from "./address-tables";
 
-const VERSION = "3.0.6";
+const VERSION = "3.0.8";
 
 const RPC_TIMEOUT_MS = 8000;
 
@@ -166,10 +166,6 @@ let solSnapshotPassed = false;
     const walletPaysFee =
       feePayer === address;
 
-    const messageBase64 = Buffer.from(
-      transaction.message.serialize()
-    ).toString("base64");
-
     const message = transaction.message;
 
     if (
@@ -223,22 +219,15 @@ let solSnapshotPassed = false;
       accountKeys.indexOf(address);
 
     async function readSnapshot() {
-      rpcRequests += 2;
+      rpcRequests++;
 
-      const [fee, accounts] = await Promise.all([
-        rpc("getFeeForMessage", [
-          messageBase64,
-          { commitment: "confirmed" },
-        ]),
-
-        rpc("getMultipleAccounts", [
-          accountKeys,
-          {
-            commitment: "confirmed",
-            encoding: "base64",
-            minContextSlot: resolvedTables.slot ?? 0,
-          },
-        ]),
+      const accounts = await rpc("getMultipleAccounts", [
+        accountKeys,
+        {
+          commitment: "confirmed",
+          encoding: "base64",
+          minContextSlot: resolvedTables.slot ?? 0,
+        },
       ]);
 
       const wallet =
@@ -260,7 +249,6 @@ let solSnapshotPassed = false;
       };
 
       const slots = [
-        fee?.context?.slot,
         accounts?.context?.slot,
       ];
 
@@ -287,6 +275,7 @@ let solSnapshotPassed = false;
           minContextSlot,
           sigVerify: false,
           replaceRecentBlockhash: false,
+          innerInstructions: true,
 
           accounts: {
             encoding: "base64",
@@ -294,6 +283,11 @@ let solSnapshotPassed = false;
           },
         },
       ]);
+
+      const fee = {
+        context: simulated?.context,
+        value: simulated?.value?.fee,
+      };
 
       return {
         balance,
@@ -426,6 +420,48 @@ let solSnapshotPassed = false;
 
     const walletIndex =
       accountKeys.indexOf(address);
+
+    if (simulationPassed) {
+      const preBalances = simulation?.preBalances;
+      const postBalances = simulation?.postBalances;
+
+      const validBalances = (values: unknown): values is number[] =>
+        Array.isArray(values) &&
+        values.length === accountKeys.length &&
+        values.every(value =>
+          Number.isSafeInteger(value) && value >= 0
+        );
+
+      if (
+        !validBalances(preBalances) ||
+        !validBalances(postBalances)
+      ) {
+        reasons.push("ATOMIC_BALANCES_UNAVAILABLE");
+      } else {
+        const preWallet = accountResult?.value?.[walletIndex];
+        const postWallet = simulation?.accounts?.[walletIndex];
+
+        if (
+          preWallet?.lamports !== preBalances[walletIndex] ||
+          postWallet?.lamports !== postBalances[walletIndex]
+        ) {
+          reasons.push("ATOMIC_WALLET_BALANCE_MISMATCH");
+        }
+      }
+
+      const loaded = simulation?.loadedAddresses;
+
+      if (
+        !Array.isArray(loaded?.writable) ||
+        !Array.isArray(loaded?.readonly) ||
+        JSON.stringify(loaded.writable) !==
+          JSON.stringify(resolvedTables.writable) ||
+        JSON.stringify(loaded.readonly) !==
+          JSON.stringify(resolvedTables.readonly)
+      ) {
+        reasons.push("SIMULATION_LOADED_ADDRESSES_MISMATCH");
+      }
+    }
 
     const postAccount =
       simulation?.accounts?.[walletIndex];
