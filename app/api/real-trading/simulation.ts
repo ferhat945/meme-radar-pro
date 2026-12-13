@@ -1,5 +1,4 @@
-
-import "server-only";
+﻿import "server-only";
 
 import {
   PublicKey,
@@ -10,10 +9,9 @@ import { compareTokenSnapshots } from "./token-snapshot";
 import { verifyEconomics } from "./economics";
 import { inspectSellOutput } from "./sell-output";
 import { verifyWsolClosure } from "./wsol-closure";
-
 import { resolveAddressTables } from "./address-tables";
 
-const VERSION = "3.1.0";
+const VERSION = "3.1.1";
 
 const RPC_TIMEOUT_MS = 8000;
 
@@ -65,7 +63,7 @@ async function rpc(
     data.result === undefined
   ) {
     throw new Error(
-      `RPC_${method.toUpperCase()}_FAILED`
+      `RPC_${method.toUpperCase()}_FAILED_HTTP_${response.status}_CODE_${typeof data.error?.code === "number" ? data.error.code : "UNKNOWN"}`
     );
   }
 
@@ -106,11 +104,12 @@ export async function simulatePreparedTransaction(
 
   let accountSnapshotSlot: number | null = null;
 
-let preSolLamports: string | null = null;
-let postSolLamports: string | null = null;
-let solDeltaLamports: string | null = null;
-let preSlot: number | null = null;
-let solSnapshotPassed = false;
+  let preSolLamports: string | null = null;
+  let postSolLamports: string | null = null;
+  let solDeltaLamports: string | null = null;
+  let preSlot: number | null = null;
+  let solSnapshotPassed = false;
+  let atomicBalanceVerified = false;
 
   try {
     if (
@@ -454,6 +453,8 @@ let solSnapshotPassed = false;
           postWallet?.lamports !== postBalances[walletIndex]
         ) {
           reasons.push("ATOMIC_WALLET_BALANCE_MISMATCH");
+        } else {
+          atomicBalanceVerified = true;
         }
       }
 
@@ -484,11 +485,14 @@ let solSnapshotPassed = false;
       preSlot = snapshotSlot;
     }
 
-    if (balanceLamports !== null) {
-      preSolLamports = balanceLamports;
+    if (atomicBalanceVerified) {
+      preSolLamports = String(
+        simulation.preBalances[walletIndex]
+      );
     }
 
     if (
+      atomicBalanceVerified &&
       postAccount &&
       Number.isSafeInteger(
         postAccount.lamports
@@ -499,7 +503,7 @@ let solSnapshotPassed = false;
       postAccount.executable === false
     ) {
       postSolLamports =
-        String(postAccount.lamports);
+        String(simulation.postBalances[walletIndex]);
     }
 
     if (
@@ -514,6 +518,7 @@ let solSnapshotPassed = false;
 
     solSnapshotPassed =
       simulationPassed &&
+      atomicBalanceVerified &&
       walletPaysFee &&
       preSlot !== null &&
       preSlot === simulationSlot &&
@@ -704,6 +709,11 @@ let solSnapshotPassed = false;
     solDeltaLamports,
     preSlot,
     solSnapshotPassed,
+    atomicBalanceVerified,
+
+    economicBalanceSource: atomicBalanceVerified
+      ? "simulation"
+      : null,
 
     tokenSnapshot,
     economics,
@@ -713,6 +723,7 @@ let solSnapshotPassed = false;
     sellOutputCandidatePassed:
       sellOutput?.candidatePassed === true &&
       wsolClosure?.passed === true,
+
     accountSnapshotSlot,
 
     economicLimitsPassed:

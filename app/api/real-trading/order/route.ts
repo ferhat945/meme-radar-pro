@@ -328,6 +328,7 @@ export async function POST(request: Request) {
       outputMint,
       amount,
       taker: address,
+      excludeRouters: "jupiterz",
     });
 
     const orderStartedAt = Date.now();
