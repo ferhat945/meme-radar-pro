@@ -7,11 +7,12 @@ import {
 
 import { compareTokenSnapshots } from "./token-snapshot";
 import { verifyEconomics } from "./economics";
+import { verifyAtomicTokens } from "./atomic-tokens";
 import { inspectSellOutput } from "./sell-output";
 import { verifyWsolClosure } from "./wsol-closure";
 import { resolveAddressTables } from "./address-tables";
 
-const VERSION = "3.1.1";
+const VERSION = "3.1.6";
 
 const RPC_TIMEOUT_MS = 8000;
 
@@ -26,7 +27,8 @@ type SimulationInput = {
 
 async function rpc(
   method: string,
-  params: unknown[]
+  params: unknown[],
+  onRequest: () => void
 ) {
   const rpcUrl = process.env.SOLANA_RPC_URL;
 
@@ -34,40 +36,73 @@ async function rpc(
     throw new Error("SOLANA_RPC_URL_MISSING");
   }
 
-  const response = await fetch(rpcUrl, {
-    method: "POST",
+  const deadline = Date.now() + RPC_TIMEOUT_MS;
 
-    headers: {
-      "Content-Type": "application/json",
-    },
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const remaining = deadline - Date.now();
 
-    body: JSON.stringify({
-      jsonrpc: "2.0",
-      id: 1,
-      method,
-      params,
-    }),
+    if (remaining <= 0) {
+      throw new Error("RPC_DEADLINE_EXCEEDED");
+    }
 
-    cache: "no-store",
+    onRequest();
 
-    signal: AbortSignal.timeout(
-      RPC_TIMEOUT_MS
-    ),
-  });
+    const response = await fetch(rpcUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method,
+        params,
+      }),
+      cache: "no-store",
+      signal: AbortSignal.timeout(remaining),
+    });
 
-  const data = await response.json();
+    const data = await response.json();
 
-  if (
-    !response.ok ||
-    data.error ||
-    data.result === undefined
-  ) {
+    if (
+      response.ok &&
+      !data.error &&
+      data.result !== undefined
+    ) {
+      return data.result;
+    }
+
+    const retryable =
+      response.ok &&
+      data.error?.code === -32016 &&
+      (
+        method === "simulateTransaction" ||
+        method === "getMultipleAccounts"
+      );
+
+    if (retryable && attempt < 2) {
+      await new Promise(resolve =>
+        setTimeout(resolve, 200 * (attempt + 1))
+      );
+
+      continue;
+    }
+
     throw new Error(
-      `RPC_${method.toUpperCase()}_FAILED_HTTP_${response.status}_CODE_${typeof data.error?.code === "number" ? data.error.code : "UNKNOWN"}`
+      "RPC_" +
+      method.toUpperCase() +
+      "_FAILED_HTTP_" +
+      response.status +
+      "_CODE_" +
+      (
+        typeof data.error?.code === "number"
+          ? data.error.code
+          : "UNKNOWN"
+      )
     );
   }
 
-  return data.result;
+  throw new Error("RPC_RETRY_EXHAUSTED");
 }
 
 export async function simulatePreparedTransaction(
@@ -76,6 +111,13 @@ export async function simulatePreparedTransaction(
   const startedAt = Date.now();
 
   let rpcRequests = 0;
+
+  const countedRpc = (
+    method: string,
+    params: unknown[]
+  ) => rpc(method, params, () => {
+    rpcRequests++;
+  });
 
   const reasons: string[] = [];
   const warnings: string[] = [];
@@ -110,6 +152,14 @@ export async function simulatePreparedTransaction(
   let preSlot: number | null = null;
   let solSnapshotPassed = false;
   let atomicBalanceVerified = false;
+  let simulatedWsolClosureVerified = false;
+  let wsolDiagnostics: unknown = null;
+
+  let atomicTokens:
+    ReturnType<typeof verifyAtomicTokens> | null = null;
+
+  let atomicEconomics:
+    ReturnType<typeof verifyEconomics> | null = null;
 
   try {
     if (
@@ -186,14 +236,12 @@ export async function simulatePreparedTransaction(
 
     const lookups = message.addressTableLookups;
 
-    if (lookups.length > 0) {
-      rpcRequests++;
-    }
+
 
     const resolvedTables =
       await resolveAddressTables(
         lookups,
-        rpc
+        countedRpc
       );
 
     accountKeys = [
@@ -226,9 +274,7 @@ export async function simulatePreparedTransaction(
       accountKeys.indexOf(address);
 
     async function readSnapshot() {
-      rpcRequests++;
-
-      const accounts = await rpc("getMultipleAccounts", [
+      const accountsPromise = countedRpc("getMultipleAccounts", [
         accountKeys,
         {
           commitment: "confirmed",
@@ -236,6 +282,29 @@ export async function simulatePreparedTransaction(
           minContextSlot: resolvedTables.slot ?? 0,
         },
       ]);
+
+      const simulationPromise = countedRpc("simulateTransaction", [
+        input.transaction,
+        {
+          encoding: "base64",
+          commitment: "confirmed",
+          minContextSlot: resolvedTables.slot ?? 0,
+          sigVerify: false,
+          replaceRecentBlockhash: false,
+          innerInstructions: true,
+
+          accounts: {
+            encoding: "base64",
+            addresses: accountKeys,
+          },
+        },
+      ]);
+
+      const [accounts, simulated] =
+        await Promise.all([
+          accountsPromise,
+          simulationPromise
+        ]);
 
       const wallet =
         accounts?.value?.[walletIndexForSnapshot];
@@ -267,29 +336,9 @@ export async function simulatePreparedTransaction(
         throw new Error("RPC_SNAPSHOT_SLOT_UNAVAILABLE");
       }
 
-      const minContextSlot = Math.max(
-        ...slots,
-        resolvedTables.slot ?? 0
-      );
 
-      rpcRequests++;
 
-      const simulated = await rpc("simulateTransaction", [
-        input.transaction,
-        {
-          encoding: "base64",
-          commitment: "confirmed",
-          minContextSlot,
-          sigVerify: false,
-          replaceRecentBlockhash: false,
-          innerInstructions: true,
 
-          accounts: {
-            encoding: "base64",
-            addresses: accountKeys,
-          },
-        },
-      ]);
 
       const fee = {
         context: simulated?.context,
@@ -602,6 +651,42 @@ export async function simulatePreparedTransaction(
       reasons.push(...tokenSnapshot.reasons);
 
       if (
+        simulationPassed &&
+        atomicBalanceVerified &&
+        tokenSnapshot.passed &&
+        preSolLamports !== null &&
+        postSolLamports !== null &&
+        feeLamports !== null &&
+        simulationSlot !== null &&
+        Number.isSafeInteger(simulationSlot)
+      ) {
+        atomicTokens = verifyAtomicTokens({
+          address,
+          mint: input.mint,
+          accountKeys,
+          pre: simulation?.preTokenBalances,
+          post: simulation?.postTokenBalances,
+          rawPre: tokenSnapshot.preTokenRaw,
+          rawPost: tokenSnapshot.postTokenRaw
+        });
+
+        if (atomicTokens.passed) {
+          atomicEconomics = verifyEconomics({
+            side: input.side,
+            inAmount: input.inAmount,
+            minimumOutAmount: input.minimumOutAmount,
+            preSolLamports,
+            postSolLamports,
+            preTokenRaw: atomicTokens.preTokenRaw,
+            postTokenRaw: atomicTokens.postTokenRaw,
+            feeLamports,
+            preSlot: simulationSlot,
+            simulationSlot
+          });
+        }
+      }
+
+      if (
         tokenSnapshot.passed &&
         solSnapshotPassed &&
         accountSnapshotSlot === simulationSlot &&
@@ -659,6 +744,118 @@ export async function simulatePreparedTransaction(
       });
     }
 
+    if (
+      input.side === "sell" &&
+      simulationPassed &&
+      atomicBalanceVerified &&
+      solSnapshotPassed &&
+      accountSnapshotSlot === simulationSlot &&
+      sellOutput?.candidatePassed === true &&
+      wsolClosure?.passed === true
+    ) {
+      const temporaryAccounts =
+        sellOutput.temporaryAccounts;
+
+      const before = accountResult?.value;
+      const after = simulation?.accounts;
+      const preBalances = simulation?.preBalances;
+      const postBalances = simulation?.postBalances;
+
+      console.log(
+        "===== WSOL CLOSURE DIAGNOSTICS =====",
+        JSON.stringify({
+          candidatePassed: sellOutput.candidatePassed,
+          closurePassed: wsolClosure.passed,
+          accountCount: accountKeys.length,
+          beforeLength: before?.length,
+          afterLength: after?.length,
+          accounts: temporaryAccounts.map(account => {
+            const index = accountKeys.indexOf(account);
+
+            return {
+              account,
+              index,
+              beforeNull: before?.[index] === null,
+              afterNull: after?.[index] === null,
+              beforeLamports: before?.[index]?.lamports ?? null,
+              afterLamports: after?.[index]?.lamports ?? null,
+              preBalance: preBalances?.[index],
+              postBalance: postBalances?.[index],
+              closureFound: wsolClosure?.closedAccounts.includes(account)
+            };
+          })
+        }, null, 2)
+      );
+
+      simulatedWsolClosureVerified =
+        temporaryAccounts.length > 0 &&
+        Array.isArray(before) &&
+        Array.isArray(after) &&
+        Array.isArray(preBalances) &&
+        Array.isArray(postBalances) &&
+        before.length === accountKeys.length &&
+        after.length === accountKeys.length &&
+        preBalances.length === accountKeys.length &&
+        postBalances.length === accountKeys.length &&
+        temporaryAccounts.every(account => {
+          const index = accountKeys.indexOf(account);
+
+          return (
+            index >= 0 &&
+            account !== address &&
+            before[index] === null &&
+            (
+              after[index] === null ||
+              (
+                after[index]?.lamports === 0 &&
+                after[index]?.executable === false &&
+                after[index]?.owner ===
+                  "11111111111111111111111111111111" &&
+                Array.isArray(after[index]?.data) &&
+                after[index].data[0] === "" &&
+                after[index].data[1] === "base64"
+              )
+            ) &&
+            preBalances[index] === 0 &&
+            postBalances[index] === 0 &&
+            wsolClosure?.closedAccounts.includes(account)
+          );
+        });
+    }
+
+    if (
+      input.side === "sell" &&
+      !simulatedWsolClosureVerified
+    ) {
+      warnings.push("SIMULATED_WSOL_CLOSURE_NOT_VERIFIED");
+    }
+
+    wsolDiagnostics = {
+      simulationSlot,
+      accountSnapshotSlot,
+      atomicBalanceVerified,
+      solSnapshotPassed,
+      candidatePassed: sellOutput?.candidatePassed ?? false,
+      closurePassed: wsolClosure?.passed ?? false,
+      accounts: (sellOutput?.temporaryAccounts ?? []).map(account => {
+        const index = accountKeys.indexOf(account);
+        return {
+          account,
+          index,
+          beforeNull: accountResult?.value?.[index] === null,
+          afterNull: simulation?.accounts?.[index] === null,
+          afterOwner: simulation?.accounts?.[index]?.owner ?? null,
+          afterExecutable: simulation?.accounts?.[index]?.executable ?? null,
+          afterDataEmpty:
+            simulation?.accounts?.[index]?.data?.[0] === "",
+          beforeLamports: accountResult?.value?.[index]?.lamports ?? null,
+          afterLamports: simulation?.accounts?.[index]?.lamports ?? null,
+          preBalance: simulation?.preBalances?.[index] ?? null,
+          postBalance: simulation?.postBalances?.[index] ?? null
+        };
+      })
+    };
+
     if (!economics?.passed) {
       reasons.push(
         "ECONOMIC_VALIDATION_NOT_PASSED"
@@ -710,6 +907,26 @@ export async function simulatePreparedTransaction(
     preSlot,
     solSnapshotPassed,
     atomicBalanceVerified,
+    atomicTokens,
+    atomicEconomics,
+
+    atomicEconomicLimitsPassed:
+      atomicTokens?.passed === true &&
+      atomicEconomics?.passed === true,
+
+    accountAuthoritySlotMatched:
+      accountSnapshotSlot !== null &&
+      accountSnapshotSlot === simulationSlot,
+    simulatedWsolClosureVerified,
+    wsolDiagnostics,
+
+    sellOutputSafetyPassed:
+      input.side === "sell" &&
+      simulatedWsolClosureVerified &&
+      sellOutput?.candidatePassed === true &&
+      wsolClosure?.passed === true &&
+      economics?.passed === true &&
+      reasons.length === 0,
 
     economicBalanceSource: atomicBalanceVerified
       ? "simulation"
