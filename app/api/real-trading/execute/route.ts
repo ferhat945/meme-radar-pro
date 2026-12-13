@@ -1,3 +1,4 @@
+import { verifyFinalizedBalances } from "../finalized-balances";
 import { acquireOperationLock } from "../operation-guard";
 import { getOrder as readGuardOrder } from "../order-store";
 
@@ -318,7 +319,7 @@ async function handlePost(request: Request) {
       realTradeExecuted:
         updated.status === "confirmed",
 
-      balanceChangesVerified: false,
+      ...await verifyFinalizedBalances(updated, request),
 
       retryAllowed: false,
 

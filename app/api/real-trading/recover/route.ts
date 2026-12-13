@@ -1,3 +1,4 @@
+import { verifyFinalizedBalances } from "../finalized-balances";
 import { acquireOperationLock } from "../operation-guard";
 import { getOrder as readGuardOrder } from "../order-store";
 import { NextResponse } from "next/server";
@@ -131,6 +132,7 @@ async function handlePost(request: Request) {
         status: order.status,
         resolved: true,
         ...await recoverTerminalLock(address, orderId),
+        ...await verifyFinalizedBalances(order, request),
         retryAllowed: false,
         heliusRpcRequests: 0,
         version: VERSION,
@@ -225,6 +227,7 @@ async function handlePost(request: Request) {
         status: latest.status,
         resolved: true,
         ...await recoverTerminalLock(address, orderId),
+        ...await verifyFinalizedBalances(latest, request),
         retryAllowed: false,
         heliusRpcRequests: 1,
         version: VERSION,
@@ -275,7 +278,7 @@ async function handlePost(request: Request) {
       walletLockReleased,
       blockchainConfirmed:
         updated.status === "confirmed",
-      balanceChangesVerified: false,
+      ...await verifyFinalizedBalances(updated, request),
       retryAllowed: false,
       heliusRpcRequests: 1,
       version: VERSION,
