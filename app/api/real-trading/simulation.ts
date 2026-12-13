@@ -9,10 +9,11 @@ import {
 import { compareTokenSnapshots } from "./token-snapshot";
 import { verifyEconomics } from "./economics";
 import { inspectSellOutput } from "./sell-output";
+import { verifyWsolClosure } from "./wsol-closure";
 
 import { resolveAddressTables } from "./address-tables";
 
-const VERSION = "3.0.9";
+const VERSION = "3.1.0";
 
 const RPC_TIMEOUT_MS = 8000;
 
@@ -88,6 +89,9 @@ export async function simulatePreparedTransaction(
   let simulationSlot: number | null = null;
 
   let simulationPassed = false;
+
+  let wsolClosure:
+    ReturnType<typeof verifyWsolClosure> | null = null;
 
   let sellOutput:
     ReturnType<typeof inspectSellOutput> | null = null;
@@ -637,6 +641,19 @@ let solSnapshotPassed = false;
       });
     }
 
+    if (
+      input.side === "sell" &&
+      simulationPassed &&
+      sellOutput?.candidatePassed
+    ) {
+      wsolClosure = verifyWsolClosure({
+        transaction: input.transaction,
+        address,
+        accountKeys,
+        temporaryAccounts: sellOutput.temporaryAccounts,
+      });
+    }
+
     if (!economics?.passed) {
       reasons.push(
         "ECONOMIC_VALIDATION_NOT_PASSED"
@@ -691,6 +708,11 @@ let solSnapshotPassed = false;
     tokenSnapshot,
     economics,
     sellOutput,
+    wsolClosure,
+
+    sellOutputCandidatePassed:
+      sellOutput?.candidatePassed === true &&
+      wsolClosure?.passed === true,
     accountSnapshotSlot,
 
     economicLimitsPassed:
