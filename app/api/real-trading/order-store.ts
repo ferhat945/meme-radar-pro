@@ -84,7 +84,9 @@ export type NewOrder = Pick<
   | "minimumOutAmount"
   | "transaction"
   | "expiresAt"
->;
+> & {
+  mode?: "signature-test" | "live";
+};
 
 function validId(id: string) {
   return (
@@ -192,7 +194,7 @@ export async function createOrder(
 
     status: "prepared",
 
-    mode: "signature-test",
+    mode: input.mode ?? "signature-test",
 
     signature: null,
     error: null,

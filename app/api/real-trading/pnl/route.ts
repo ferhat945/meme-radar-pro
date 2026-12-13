@@ -493,7 +493,9 @@ export async function GET(
       reconciliationError,
 
       currentPositionsVerified:
-        reconciliation !== null,
+        reconciliation !== null &&
+        reconciliation.allBalancesMatch === true &&
+        reconciliation.externalCount === 0,
 
       portfolioValueVerified: false,
 

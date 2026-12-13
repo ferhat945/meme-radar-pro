@@ -220,6 +220,21 @@ export async function POST(request: Request) {
       side,
     } = body;
 
+    const liveRequested = body.mode === "live";
+
+    // Keep live preparation disabled until the
+    // execution and settlement tests are complete.
+    const LIVE_PREPARATION_READY = false;
+
+    if (liveRequested && !LIVE_PREPARATION_READY) {
+      return respond({
+        success: false,
+        error: "LIVE_PREPARATION_NOT_READY",
+        executionEnabled: false,
+        realTradeExecuted: false,
+      }, 403);
+    }
+
     if (
       !validAddress(address) ||
       !validAddress(mint) ||
@@ -858,6 +873,8 @@ export async function POST(request: Request) {
     }
 
     const storedOrder = await createOrder({
+      mode: liveRequested ? "live" : "signature-test",
+
       requestId:
         order.requestId,
 

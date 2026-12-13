@@ -141,16 +141,6 @@ async function handlePost(request: Request) {
       }, 409);
     }
 
-    if (order.side === "sell") {
-      return respond({
-        success: false,
-        error: "LIVE_SELL_ECONOMICS_NOT_VERIFIED",
-        executionEnabled: false,
-        realTradeExecuted: false,
-        retryAllowed: false,
-        version: VERSION,
-      }, 403);
-    }
 
     if (Date.now() >= order.expiresAt) {
       return respond({
@@ -225,6 +215,23 @@ async function handlePost(request: Request) {
       }, 422);
     }
 
+    if (
+      order.side === "sell" &&
+      (
+        simulation.atomicEconomicLimitsPassed !== true ||
+        simulation.sellOutputSafetyPassed !== true ||
+        simulation.simulatedWsolClosureVerified !== true
+      )
+    ) {
+      return respond({
+        success: false,
+        error: "SELL_ECONOMIC_SIMULATION_UNVERIFIED",
+        simulation,
+        retryAllowed: false,
+        realTradeExecuted: false,
+        version: VERSION,
+      }, 422);
+    }
     if (Date.now() >= order.expiresAt) {
       return respond({
         success: false,
